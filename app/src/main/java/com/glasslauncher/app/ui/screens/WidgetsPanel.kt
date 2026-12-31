@@ -8,7 +8,9 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.BatteryManager
 import android.os.Build
+import android.os.Bundle
 import android.util.SizeF
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -21,37 +23,36 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.BatteryStd
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.DragIndicator
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.OpenInFull
-import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.SelfImprovement
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -61,143 +62,188 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.zIndex
+import com.glasslauncher.app.data.AppAlignment
 import com.glasslauncher.app.data.BuiltInWidgetType
-import com.glasslauncher.app.data.WidgetSizeSpec
-import com.glasslauncher.app.ui.components.VolumeBrightnessWidgetCard
+import com.glasslauncher.app.data.LauncherSettings
+import com.glasslauncher.app.data.WidgetGridPlacement
+import com.glasslauncher.app.ui.components.BrightnessWidget
+import com.glasslauncher.app.ui.components.CustomLauncherClock
+import com.glasslauncher.app.ui.components.VolumeKnobWidget
 import com.glasslauncher.app.ui.theme.GlassSurface
 import com.glasslauncher.app.ui.theme.LocalGlassPalette
-import kotlinx.coroutines.delay
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
+import com.glasslauncher.app.viewmodel.LauncherViewModel
+import kotlin.math.roundToInt
 
-@OptIn(ExperimentalLayoutApi::class)
+private const val GRID_COLUMNS = LauncherViewModel.GRID_COLS
+private const val GRID_ROWS = LauncherViewModel.GRID_MAX_ROWS
+
+/**
+ * 4-Column Movable & Side-by-Side Resizable Grid Widget Canvas.
+ * Widgets are cardless by default, can sit side-by-side in any grid cells,
+ * and can be dragged to move or resized via edge/corner handles in Edit Grid mode.
+ */
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun WidgetsPanel(
-    enabledBuiltInWidgets: List<BuiltInWidgetType>,
-    hostedAppWidgetIds: List<Int>,
-    widgetSizes: Map<String, WidgetSizeSpec>,
+    settings: LauncherSettings,
     appWidgetHost: AppWidgetHost,
     appWidgetManager: AppWidgetManager,
     onToggleBuiltInWidget: (BuiltInWidgetType) -> Unit,
     onPickSystemWidget: () -> Unit,
     onRemoveSystemWidget: (Int) -> Unit,
-    onResizeWidget: (widgetKey: String, widthFraction: Float, heightDp: Float) -> Unit,
+    onMoveOrResizeWidget: (widgetKey: String, col: Int, row: Int, colSpan: Int, rowSpan: Int) -> Unit,
     onBackToApps: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalGlassPalette.current
+    val ink = palette.wallpaperOverlayText
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
     var isEditing by remember { mutableStateOf(false) }
+
+    // Active drag/resize preview ghost cell
+    var ghostPlacement by remember { mutableStateOf<WidgetGridPlacement?>(null) }
+
+    val activeEntries: List<Pair<String, WidgetGridPlacement>> = remember(
+        settings.enabledBuiltInWidgets,
+        settings.hostedAppWidgetIds,
+        settings.widgetPlacements
+    ) {
+        val result = mutableListOf<Pair<String, WidgetGridPlacement>>()
+        settings.enabledBuiltInWidgets.forEachIndexed { idx, type ->
+            val key = "builtin_${type.name}"
+            val placement = settings.widgetPlacements[key] ?: WidgetGridPlacement(
+                widgetKey = key,
+                col = (idx % 2) * 2,
+                row = (idx / 2) * 2,
+                colSpan = if (type == BuiltInWidgetType.CLOCK_WIDGET) 4 else 2,
+                rowSpan = 2
+            )
+            result.add(key to placement)
+        }
+        settings.hostedAppWidgetIds.forEachIndexed { idx, id ->
+            val key = "hosted_$id"
+            val placement = settings.widgetPlacements[key] ?: WidgetGridPlacement(
+                widgetKey = key,
+                col = (idx % 2) * 2,
+                row = 4 + (idx / 2) * 2,
+                colSpan = 2,
+                rowSpan = 2
+            )
+            result.add(key to placement)
+        }
+        result
+    }
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .statusBarsPadding()
             .navigationBarsPadding()
-            .padding(horizontal = 20.dp, vertical = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Header Bar
+        // Minimal Monochrome Header
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
                 text = "Widgets",
-                style = MaterialTheme.typography.headlineMedium.copy(
-                    shadow = Shadow(
-                        color = Color.Black.copy(alpha = 0.5f),
-                        offset = Offset(0f, 1.5f),
-                        blurRadius = 6f
-                    )
-                ),
-                color = palette.wallpaperOverlayText
+                style = MaterialTheme.typography.headlineMedium,
+                color = ink
             )
 
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                GlassSurface(
-                    modifier = Modifier.clickable { isEditing = !isEditing },
-                    shape = CircleShape,
-                    baseTint = if (isEditing) palette.accent else palette.cardBaseTint,
-                    opacity = if (isEditing) 0.90f else 0.72f,
-                    cornerRadiusHint = 18.dp
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(if (isEditing) palette.accent else ink.copy(alpha = 0.12f))
+                        .border(0.75.dp, ink.copy(alpha = 0.28f), CircleShape)
+                        .clickable { isEditing = !isEditing }
+                        .padding(horizontal = 12.dp, vertical = 7.dp)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Edit,
-                            contentDescription = "Edit widgets",
-                            tint = if (isEditing) palette.onAccent else palette.primaryTextOnCard,
-                            modifier = Modifier.size(15.dp)
+                            contentDescription = "Edit grid",
+                            tint = if (isEditing) palette.onAccent else ink,
+                            modifier = Modifier.size(14.dp)
                         )
                         Text(
-                            text = if (isEditing) "Done" else "Resize / Edit",
+                            text = if (isEditing) "Done" else "Edit Grid",
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (isEditing) palette.onAccent else palette.primaryTextOnCard
+                            color = if (isEditing) palette.onAccent else ink
                         )
                     }
                 }
 
-                GlassSurface(
-                    modifier = Modifier.clickable(onClick = onBackToApps),
-                    shape = CircleShape,
-                    baseTint = palette.cardBaseTint,
-                    opacity = 0.75f,
-                    cornerRadiusHint = 18.dp
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(ink.copy(alpha = 0.10f))
+                        .border(0.75.dp, ink.copy(alpha = 0.22f), CircleShape)
+                        .clickable(onClick = onBackToApps)
+                        .padding(horizontal = 11.dp, vertical = 7.dp)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Text(
                             text = "Apps",
                             style = MaterialTheme.typography.labelSmall,
-                            color = palette.primaryTextOnCard
+                            color = ink
                         )
                         Icon(
                             imageVector = Icons.Outlined.ChevronRight,
                             contentDescription = "Back to apps",
-                            tint = palette.primaryTextOnCard,
-                            modifier = Modifier.size(16.dp)
+                            tint = ink,
+                            modifier = Modifier.size(15.dp)
                         )
                     }
                 }
             }
         }
 
-        // Widget Customization Bar when in Edit Mode
+        // Widget Picker & Instructions Bar in Edit Grid Mode
         if (isEditing) {
             GlassSurface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(20.dp),
                 baseTint = palette.dialogBaseTint,
-                opacity = 0.92f,
-                cornerRadiusHint = 22.dp
+                opacity = 0.94f,
+                cornerRadiusHint = 20.dp
             ) {
                 Column(
                     modifier = Modifier.padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = "Drag handles on any widget to resize · Long-press any widget anytime",
+                        text = "Drag any widget to place it next to another · Drag corners to resize on the 4-col grid",
                         style = MaterialTheme.typography.labelSmall,
                         color = palette.secondaryTextOnCard
                     )
@@ -208,23 +254,21 @@ fun WidgetsPanel(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         BuiltInWidgetType.entries.forEach { widgetType ->
-                            val enabled = widgetType in enabledBuiltInWidgets
+                            val enabled = widgetType in settings.enabledBuiltInWidgets
                             Box(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(14.dp))
+                                    .clip(RoundedCornerShape(12.dp))
                                     .background(
                                         if (enabled) palette.accent
-                                        else palette.secondaryTextOnCard.copy(alpha = 0.14f)
+                                        else palette.secondaryTextOnCard.copy(alpha = 0.15f)
                                     )
                                     .clickable { onToggleBuiltInWidget(widgetType) }
-                                    .padding(horizontal = 12.dp, vertical = 9.dp),
-                                contentAlignment = Alignment.Center
+                                    .padding(horizontal = 11.dp, vertical = 8.dp)
                             ) {
                                 Text(
                                     text = widgetType.displayName,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (enabled) palette.onAccent else palette.primaryTextOnCard,
-                                    maxLines = 1
+                                    color = if (enabled) palette.onAccent else palette.primaryTextOnCard
                                 )
                             }
                         }
@@ -233,10 +277,10 @@ fun WidgetsPanel(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(RoundedCornerShape(12.dp))
                             .background(palette.accent.copy(alpha = 0.14f))
                             .clickable(onClick = onPickSystemWidget)
-                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                            .padding(vertical = 10.dp),
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -244,9 +288,9 @@ fun WidgetsPanel(
                             imageVector = Icons.Outlined.Add,
                             contentDescription = null,
                             tint = palette.accent,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(17.dp)
                         )
-                        Spacer(modifier = Modifier.size(6.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = "Add Android App Widget",
                             style = MaterialTheme.typography.labelLarge,
@@ -257,245 +301,292 @@ fun WidgetsPanel(
             }
         }
 
-        // Cardless, Free-Form Resizable Widget Canvas
-        LazyColumn(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
-            contentPadding = PaddingValues(bottom = 24.dp)
-        ) {
-            items(
-                items = enabledBuiltInWidgets,
-                key = { "builtin_${it.name}" }
-            ) { widgetType ->
-                val widgetKey = "builtin_${widgetType.name}"
-                val defaultHeight = when (widgetType) {
-                    BuiltInWidgetType.VOLUME_BRIGHTNESS -> 148f
-                    BuiltInWidgetType.CLOCK_SUMMARY -> 112f
-                    BuiltInWidgetType.BATTERY_STATUS -> 104f
-                    BuiltInWidgetType.QUICK_FOCUS -> 108f
-                }
-                val sizeSpec = widgetSizes[widgetKey] ?: WidgetSizeSpec(1.0f, defaultHeight)
-
-                FreeFormResizableWidget(
-                    widgetKey = widgetKey,
-                    sizeSpec = sizeSpec,
-                    isEditing = isEditing,
-                    onEnterEditMode = { isEditing = true },
-                    onRemove = { onToggleBuiltInWidget(widgetType) },
-                    onSizeCommitted = { w, h -> onResizeWidget(widgetKey, w, h) }
-                ) { _, _ ->
-                    when (widgetType) {
-                        BuiltInWidgetType.VOLUME_BRIGHTNESS -> VolumeBrightnessWidgetCard()
-                        BuiltInWidgetType.CLOCK_SUMMARY -> CardlessClockWidget()
-                        BuiltInWidgetType.BATTERY_STATUS -> CardlessBatteryWidget()
-                        BuiltInWidgetType.QUICK_FOCUS -> CardlessFocusWidget(isEditing = isEditing)
-                    }
-                }
-            }
-
-            // Real Hosted Android AppWidgets — NO card behind them, free-form resizable!
-            items(
-                items = hostedAppWidgetIds,
-                key = { "hosted_$it" }
-            ) { widgetId ->
-                val widgetKey = "hosted_$widgetId"
-                val context = LocalContext.current
-                val providerInfo = remember(widgetId) { appWidgetManager.getAppWidgetInfo(widgetId) }
-                val defaultHeight = remember(providerInfo) {
-                    val h = providerInfo?.minHeight?.div(context.resources.displayMetrics.density) ?: 160f
-                    h.coerceIn(110f, 340f)
-                }
-                val sizeSpec = widgetSizes[widgetKey] ?: WidgetSizeSpec(1.0f, defaultHeight)
-
-                FreeFormResizableWidget(
-                    widgetKey = widgetKey,
-                    sizeSpec = sizeSpec,
-                    isEditing = isEditing,
-                    onEnterEditMode = { isEditing = true },
-                    onRemove = { onRemoveSystemWidget(widgetId) },
-                    onSizeCommitted = { w, h -> onResizeWidget(widgetKey, w, h) }
-                ) { widthDp, heightDp ->
-                    CardlessHostedAndroidWidget(
-                        widgetId = widgetId,
-                        widthDp = widthDp,
-                        heightDp = heightDp,
-                        appWidgetHost = appWidgetHost,
-                        appWidgetManager = appWidgetManager
-                    )
-                }
-            }
-
-            if (enabledBuiltInWidgets.isEmpty() && hostedAppWidgetIds.isEmpty()) {
-                item(key = "empty_widgets") {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { isEditing = true }
-                            .padding(vertical = 32.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = "No widgets added",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = Color.White
-                        )
-                        Text(
-                            text = "Tap Resize / Edit to add free-form Android or quick-control widgets.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = Color.White.copy(alpha = 0.8f)
-                        )
-                    }
-                }
-            }
+        // Scrollable 4-Column Interactive Grid Canvas
+        val visibleRows = remember(activeEntries, isEditing) {
+            val maxUsedRow = activeEntries.maxOfOrNull { it.second.row + it.second.rowSpan } ?: 4
+            if (isEditing) (maxUsedRow + 3).coerceIn(7, GRID_ROWS) else (maxUsedRow + 1).coerceIn(5, GRID_ROWS)
         }
-    }
-}
+        val rowHeightDp = 84.dp
+        val cellGapDp = 10.dp
 
-/**
- * Free-form, cardless wrapper that renders widgets directly over the wallpaper.
- * Long-pressing or entering Edit mode reveals Android-style resize handles
- * (right edge, bottom edge, and bottom-right corner) plus a remove button.
- */
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun FreeFormResizableWidget(
-    widgetKey: String,
-    sizeSpec: WidgetSizeSpec,
-    isEditing: Boolean,
-    onEnterEditMode: () -> Unit,
-    onRemove: () -> Unit,
-    onSizeCommitted: (widthFraction: Float, heightDp: Float) -> Unit,
-    content: @Composable (widthDp: Float, heightDp: Float) -> Unit
-) {
-    val palette = LocalGlassPalette.current
-    val density = LocalDensity.current
-    val haptic = LocalHapticFeedback.current
-
-    var currentWidthFraction by remember(widgetKey, sizeSpec.widthFraction) {
-        mutableFloatStateOf(sizeSpec.widthFraction)
-    }
-    var currentHeightDp by remember(widgetKey, sizeSpec.heightDp) {
-        mutableFloatStateOf(sizeSpec.heightDp)
-    }
-
-    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-        val maxWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
-        val widgetWidthDp = (maxWidth.value * currentWidthFraction).coerceAtLeast(130f)
-
-        Box(
+        BoxWithConstraints(
             modifier = Modifier
-                .width(widgetWidthDp.dp)
-                .height(currentHeightDp.dp)
-                .then(
-                    if (isEditing) {
-                        Modifier
-                            .clip(RoundedCornerShape(18.dp))
-                            .border(
-                                width = 1.5.dp,
-                                color = Color.White.copy(alpha = 0.78f),
-                                shape = RoundedCornerShape(18.dp)
-                            )
-                            .background(Color.White.copy(alpha = 0.08f))
-                    } else {
-                        Modifier.combinedClickable(
-                            onClick = {},
-                            onLongClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onEnterEditMode()
-                            }
-                        )
-                    }
-                )
+                .fillMaxWidth()
+                .weight(1f)
+                .verticalScroll(rememberScrollState(), enabled = !isEditing || ghostPlacement == null)
         ) {
-            content(widgetWidthDp, currentHeightDp)
+            val totalWidthDp = maxWidth
+            val colWidthDp = (totalWidthDp - cellGapDp * (GRID_COLUMNS - 1)) / GRID_COLUMNS
+            val colPitchPx = with(density) { (colWidthDp + cellGapDp).toPx() }.coerceAtLeast(1f)
+            val rowPitchPx = with(density) { (rowHeightDp + cellGapDp).toPx() }.coerceAtLeast(1f)
+            val canvasHeightDp = rowHeightDp * visibleRows + cellGapDp * (visibleRows - 1)
 
-            if (isEditing) {
-                // Remove button (top-right)
-                IconButton(
-                    onClick = onRemove,
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(4.dp)
-                        .size(28.dp)
-                        .clip(CircleShape)
-                        .background(palette.dialogBaseTint.copy(alpha = 0.90f))
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Close,
-                        contentDescription = "Remove widget",
-                        tint = palette.error,
-                        modifier = Modifier.size(16.dp)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(canvasHeightDp)
+            ) {
+                // Dotted hairline grid guidelines visible during Edit Mode
+                if (isEditing) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val gapPx = cellGapDp.toPx()
+                        val wCell = (size.width - gapPx * (GRID_COLUMNS - 1)) / GRID_COLUMNS
+                        val hCell = rowHeightDp.toPx()
+                        val dash = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f)
+
+                        for (r in 0 until visibleRows) {
+                            for (c in 0 until GRID_COLUMNS) {
+                                val x = c * (wCell + gapPx)
+                                val y = r * (hCell + gapPx)
+                                drawRoundRect(
+                                    color = ink.copy(alpha = 0.16f),
+                                    topLeft = Offset(x, y),
+                                    size = Size(wCell, hCell),
+                                    cornerRadius = CornerRadius(14.dp.toPx(), 14.dp.toPx()),
+                                    style = Stroke(width = 1.dp.toPx(), pathEffect = dash)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Live target snap highlight when moving or resizing
+                ghostPlacement?.let { ghost ->
+                    val gx = (colWidthDp + cellGapDp) * ghost.col
+                    val gy = (rowHeightDp + cellGapDp) * ghost.row
+                    val gw = colWidthDp * ghost.colSpan + cellGapDp * (ghost.colSpan - 1)
+                    val gh = rowHeightDp * ghost.rowSpan + cellGapDp * (ghost.rowSpan - 1)
+
+                    Box(
+                        modifier = Modifier
+                            .offset(x = gx, y = gy)
+                            .width(gw)
+                            .height(gh)
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(palette.accent.copy(alpha = 0.18f))
+                            .border(1.5.dp, palette.accent.copy(alpha = 0.85f), RoundedCornerShape(18.dp))
                     )
                 }
 
-                // Right-edge width resize handle
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .padding(end = 2.dp)
-                        .width(10.dp)
-                        .height(34.dp)
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.92f))
-                        .pointerInput(widgetKey, maxWidthPx) {
-                            detectDragGestures(
-                                onDragEnd = { onSizeCommitted(currentWidthFraction, currentHeightDp) }
-                            ) { change, dragAmount ->
-                                change.consume()
-                                currentWidthFraction = (currentWidthFraction + dragAmount.x / maxWidthPx)
-                                    .coerceIn(0.45f, 1.0f)
+                // Render every grid widget
+                activeEntries.forEach { (widgetKey, placement) ->
+                    var dragOffsetX by remember(widgetKey, placement) { mutableFloatStateOf(0f) }
+                    var dragOffsetY by remember(widgetKey, placement) { mutableFloatStateOf(0f) }
+                    var resizeDeltaX by remember(widgetKey, placement) { mutableFloatStateOf(0f) }
+                    var resizeDeltaY by remember(widgetKey, placement) { mutableFloatStateOf(0f) }
+                    var isDraggingThis by remember(widgetKey) { mutableStateOf(false) }
+
+                    val baseX = (colWidthDp + cellGapDp) * placement.col
+                    val baseY = (rowHeightDp + cellGapDp) * placement.row
+                    val baseW = colWidthDp * placement.colSpan + cellGapDp * (placement.colSpan - 1)
+                    val baseH = rowHeightDp * placement.rowSpan + cellGapDp * (placement.rowSpan - 1)
+
+                    val liveW = (baseW + with(density) { resizeDeltaX.toDp() }).coerceAtLeast(colWidthDp)
+                    val liveH = (baseH + with(density) { resizeDeltaY.toDp() }).coerceAtLeast(rowHeightDp)
+
+                    Box(
+                        modifier = Modifier
+                            .zIndex(if (isDraggingThis) 10f else 1f)
+                            .offset {
+                                IntOffset(
+                                    x = (with(density) { baseX.toPx() } + dragOffsetX).roundToInt(),
+                                    y = (with(density) { baseY.toPx() } + dragOffsetY).roundToInt()
+                                )
+                            }
+                            .width(liveW)
+                            .height(liveH)
+                            .then(
+                                if (isEditing) {
+                                    Modifier
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .border(
+                                            width = 1.25.dp,
+                                            color = ink.copy(alpha = if (isDraggingThis) 0.95f else 0.45f),
+                                            shape = RoundedCornerShape(18.dp)
+                                        )
+                                        .background(ink.copy(alpha = if (isDraggingThis) 0.14f else 0.06f))
+                                        .pointerInput(widgetKey, placement, colPitchPx, rowPitchPx) {
+                                            detectDragGestures(
+                                                onDragStart = {
+                                                    isDraggingThis = true
+                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    ghostPlacement = placement
+                                                },
+                                                onDragEnd = {
+                                                    val dCol = (dragOffsetX / colPitchPx).roundToInt()
+                                                    val dRow = (dragOffsetY / rowPitchPx).roundToInt()
+                                                    val newCol = (placement.col + dCol).coerceIn(0, GRID_COLUMNS - placement.colSpan)
+                                                    val newRow = (placement.row + dRow).coerceIn(0, GRID_ROWS - placement.rowSpan)
+                                                    dragOffsetX = 0f
+                                                    dragOffsetY = 0f
+                                                    isDraggingThis = false
+                                                    ghostPlacement = null
+                                                    onMoveOrResizeWidget(widgetKey, newCol, newRow, placement.colSpan, placement.rowSpan)
+                                                },
+                                                onDragCancel = {
+                                                    dragOffsetX = 0f
+                                                    dragOffsetY = 0f
+                                                    isDraggingThis = false
+                                                    ghostPlacement = null
+                                                }
+                                            ) { change, dragAmount ->
+                                                change.consume()
+                                                dragOffsetX += dragAmount.x
+                                                dragOffsetY += dragAmount.y
+                                                val dCol = (dragOffsetX / colPitchPx).roundToInt()
+                                                val dRow = (dragOffsetY / rowPitchPx).roundToInt()
+                                                ghostPlacement = placement.copy(
+                                                    col = (placement.col + dCol).coerceIn(0, GRID_COLUMNS - placement.colSpan),
+                                                    row = (placement.row + dRow).coerceIn(0, GRID_ROWS - placement.rowSpan)
+                                                )
+                                            }
+                                        }
+                                } else {
+                                    Modifier.combinedClickable(
+                                        onClick = {},
+                                        onLongClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            isEditing = true
+                                        }
+                                    )
+                                }
+                            )
+                    ) {
+                        // Widget content — cardless directly over theme backdrop / wallpaper
+                        when {
+                            widgetKey.startsWith("builtin_") -> {
+                                val enumName = widgetKey.removePrefix("builtin_")
+                                val builtIn = runCatching { BuiltInWidgetType.valueOf(enumName) }.getOrNull()
+                                when (builtIn) {
+                                    BuiltInWidgetType.VOLUME_KNOB -> VolumeKnobWidget(interactive = !isEditing)
+                                    BuiltInWidgetType.BRIGHTNESS_BAR -> BrightnessWidget(interactive = !isEditing)
+                                    BuiltInWidgetType.CLOCK_WIDGET -> {
+                                        Box(
+                                            modifier = Modifier.fillMaxSize(),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            val autoScale = (liveW.value / 320f).coerceIn(0.60f, 1.15f)
+                                            CustomLauncherClock(
+                                                clockStyle = settings.clockStyle,
+                                                clockScale = settings.clockScale * autoScale,
+                                                alignment = AppAlignment.CENTER,
+                                                showBattery = settings.showBatteryInClock,
+                                                fontStyle = settings.fontStyle,
+                                                textColor = ink
+                                            )
+                                        }
+                                    }
+                                    BuiltInWidgetType.BATTERY_STATUS -> CardlessBatteryGridWidget()
+                                    BuiltInWidgetType.QUICK_FOCUS -> CardlessFocusGridWidget(interactive = !isEditing)
+                                    null -> Unit
+                                }
+                            }
+
+                            widgetKey.startsWith("hosted_") -> {
+                                val id = widgetKey.removePrefix("hosted_").toIntOrNull()
+                                if (id != null) {
+                                    CardlessHostedAndroidWidget(
+                                        widgetId = id,
+                                        widthDp = liveW.value,
+                                        heightDp = liveH.value,
+                                        appWidgetHost = appWidgetHost,
+                                        appWidgetManager = appWidgetManager
+                                    )
+                                }
                             }
                         }
-                )
 
-                // Bottom-edge height resize handle
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 2.dp)
-                        .width(38.dp)
-                        .height(10.dp)
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.92f))
-                        .pointerInput(widgetKey) {
-                            detectDragGestures(
-                                onDragEnd = { onSizeCommitted(currentWidthFraction, currentHeightDp) }
-                            ) { change, dragAmount ->
-                                change.consume()
-                                val deltaDp = with(density) { dragAmount.y.toDp().value }
-                                currentHeightDp = (currentHeightDp + deltaDp).coerceIn(96f, 480f)
+                        // Edit Grid Overlays: Move indicator, Remove button, Corner Resize handle
+                        if (isEditing) {
+                            Icon(
+                                imageVector = Icons.Outlined.DragIndicator,
+                                contentDescription = "Drag to move",
+                                tint = ink.copy(alpha = 0.72f),
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(6.dp)
+                                    .size(18.dp)
+                            )
+
+                            IconButton(
+                                onClick = {
+                                    if (widgetKey.startsWith("builtin_")) {
+                                        runCatching {
+                                            BuiltInWidgetType.valueOf(widgetKey.removePrefix("builtin_"))
+                                        }.getOrNull()?.let(onToggleBuiltInWidget)
+                                    } else {
+                                        widgetKey.removePrefix("hosted_").toIntOrNull()?.let(onRemoveSystemWidget)
+                                    }
+                                },
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(3.dp)
+                                    .size(26.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.dialogBaseTint.copy(alpha = 0.92f))
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = "Remove widget",
+                                    tint = palette.error,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+
+                            // Bottom-right grid cell resize handle
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(4.dp)
+                                    .size(26.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.accent)
+                                    .pointerInput(widgetKey, placement, colPitchPx, rowPitchPx) {
+                                        detectDragGestures(
+                                            onDragStart = {
+                                                isDraggingThis = true
+                                                ghostPlacement = placement
+                                            },
+                                            onDragEnd = {
+                                                val dCols = (resizeDeltaX / colPitchPx).roundToInt()
+                                                val dRows = (resizeDeltaY / rowPitchPx).roundToInt()
+                                                val newColSpan = (placement.colSpan + dCols).coerceIn(1, GRID_COLUMNS - placement.col)
+                                                val newRowSpan = (placement.rowSpan + dRows).coerceIn(1, 5)
+                                                resizeDeltaX = 0f
+                                                resizeDeltaY = 0f
+                                                isDraggingThis = false
+                                                ghostPlacement = null
+                                                onMoveOrResizeWidget(widgetKey, placement.col, placement.row, newColSpan, newRowSpan)
+                                            },
+                                            onDragCancel = {
+                                                resizeDeltaX = 0f
+                                                resizeDeltaY = 0f
+                                                isDraggingThis = false
+                                                ghostPlacement = null
+                                            }
+                                        ) { change, dragAmount ->
+                                            change.consume()
+                                            resizeDeltaX += dragAmount.x
+                                            resizeDeltaY += dragAmount.y
+                                            val dCols = (resizeDeltaX / colPitchPx).roundToInt()
+                                            val dRows = (resizeDeltaY / rowPitchPx).roundToInt()
+                                            ghostPlacement = placement.copy(
+                                                colSpan = (placement.colSpan + dCols).coerceIn(1, GRID_COLUMNS - placement.col),
+                                                rowSpan = (placement.rowSpan + dRows).coerceIn(1, 5)
+                                            )
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.OpenInFull,
+                                    contentDescription = "Resize widget on grid",
+                                    tint = palette.onAccent,
+                                    modifier = Modifier.size(14.dp)
+                                )
                             }
                         }
-                )
-
-                // Bottom-right corner free-form diagonal resize handle
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(4.dp)
-                        .size(26.dp)
-                        .clip(CircleShape)
-                        .background(palette.accent)
-                        .pointerInput(widgetKey, maxWidthPx) {
-                            detectDragGestures(
-                                onDragEnd = { onSizeCommitted(currentWidthFraction, currentHeightDp) }
-                            ) { change, dragAmount ->
-                                change.consume()
-                                val deltaDpY = with(density) { dragAmount.y.toDp().value }
-                                currentWidthFraction = (currentWidthFraction + dragAmount.x / maxWidthPx)
-                                    .coerceIn(0.45f, 1.0f)
-                                currentHeightDp = (currentHeightDp + deltaDpY).coerceIn(96f, 480f)
-                            }
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.OpenInFull,
-                        contentDescription = "Resize widget",
-                        tint = palette.onAccent,
-                        modifier = Modifier.size(14.dp)
-                    )
+                    }
                 }
             }
         }
@@ -503,72 +594,21 @@ private fun FreeFormResizableWidget(
 }
 
 @Composable
-private fun CardlessClockWidget() {
-    var now by remember { mutableStateOf(Date()) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            now = Date()
-            delay(15_000L)
-        }
-    }
-    val time = SimpleDateFormat("h:mm a", Locale.getDefault()).format(now)
-    val fullDate = SimpleDateFormat("EEEE, MMMM d", Locale.getDefault()).format(now)
-    val textShadow = Shadow(
-        color = Color.Black.copy(alpha = 0.55f),
-        offset = Offset(0f, 1.5f),
-        blurRadius = 6f
-    )
+private fun CardlessBatteryGridWidget() {
+    val palette = LocalGlassPalette.current
+    val ink = palette.wallpaperOverlayText
+    val context = LocalContext.current
+    val batteryInfo = remember { readBatteryStatus(context) }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 6.dp, vertical = 6.dp),
+            .padding(horizontal = 6.dp, vertical = 4.dp),
         verticalArrangement = Arrangement.Center
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.Schedule,
-                contentDescription = null,
-                tint = Color.White.copy(alpha = 0.9f),
-                modifier = Modifier.size(16.dp)
-            )
-            Text(
-                text = fullDate,
-                style = MaterialTheme.typography.bodyMedium.copy(shadow = textShadow),
-                color = Color.White.copy(alpha = 0.92f)
-            )
-        }
-        Spacer(modifier = Modifier.height(4.dp))
-        Text(
-            text = time,
-            style = MaterialTheme.typography.displayLarge.copy(shadow = textShadow),
-            color = Color.White
-        )
-    }
-}
-
-@Composable
-private fun CardlessBatteryWidget() {
-    val context = LocalContext.current
-    val batteryInfo = remember { readBatteryStatus(context) }
-    val textShadow = Shadow(
-        color = Color.Black.copy(alpha = 0.55f),
-        offset = Offset(0f, 1.5f),
-        blurRadius = 6f
-    )
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 6.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.Center
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Icon(
                 imageVector = if (batteryInfo.second) {
@@ -577,38 +617,34 @@ private fun CardlessBatteryWidget() {
                     Icons.Outlined.BatteryStd
                 },
                 contentDescription = null,
-                tint = Color.White,
-                modifier = Modifier.size(24.dp)
+                tint = ink,
+                modifier = Modifier.size(20.dp)
             )
             Text(
                 text = "${batteryInfo.first}%",
-                style = MaterialTheme.typography.headlineMedium.copy(shadow = textShadow),
-                color = Color.White
+                style = MaterialTheme.typography.titleMedium,
+                color = ink
             )
         }
-        Spacer(modifier = Modifier.height(2.dp))
         Text(
-            text = if (batteryInfo.second) "Charging" else "On battery",
-            style = MaterialTheme.typography.bodyMedium.copy(shadow = textShadow),
-            color = Color.White.copy(alpha = 0.88f)
+            text = if (batteryInfo.second) "Charging" else "Battery",
+            style = MaterialTheme.typography.labelSmall,
+            color = ink.copy(alpha = 0.72f)
         )
     }
 }
 
 @Composable
-private fun CardlessFocusWidget(isEditing: Boolean) {
+private fun CardlessFocusGridWidget(interactive: Boolean) {
+    val palette = LocalGlassPalette.current
+    val ink = palette.wallpaperOverlayText
     var sessions by remember { mutableIntStateOf(0) }
-    val textShadow = Shadow(
-        color = Color.Black.copy(alpha = 0.55f),
-        offset = Offset(0f, 1.5f),
-        blurRadius = 6f
-    )
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .clickable(enabled = !isEditing) { sessions++ }
-            .padding(horizontal = 6.dp, vertical = 6.dp),
+            .clickable(enabled = interactive) { sessions++ }
+            .padding(horizontal = 6.dp, vertical = 4.dp),
         verticalArrangement = Arrangement.Center
     ) {
         Row(
@@ -618,19 +654,19 @@ private fun CardlessFocusWidget(isEditing: Boolean) {
             Icon(
                 imageVector = Icons.Outlined.SelfImprovement,
                 contentDescription = null,
-                tint = Color.White,
-                modifier = Modifier.size(20.dp)
+                tint = ink,
+                modifier = Modifier.size(18.dp)
             )
             Text(
-                text = "$sessions focus blocks",
-                style = MaterialTheme.typography.headlineMedium.copy(shadow = textShadow),
-                color = Color.White
+                text = "$sessions focus",
+                style = MaterialTheme.typography.titleMedium,
+                color = ink
             )
         }
         Text(
-            text = "Tap to log a calm session",
-            style = MaterialTheme.typography.bodyMedium.copy(shadow = textShadow),
-            color = Color.White.copy(alpha = 0.85f)
+            text = "Tap to log",
+            style = MaterialTheme.typography.labelSmall,
+            color = ink.copy(alpha = 0.72f)
         )
     }
 }
@@ -643,6 +679,7 @@ private fun CardlessHostedAndroidWidget(
     appWidgetHost: AppWidgetHost,
     appWidgetManager: AppWidgetManager
 ) {
+    val ink = LocalGlassPalette.current.wallpaperOverlayText
     val providerInfo = remember(widgetId) { appWidgetManager.getAppWidgetInfo(widgetId) }
 
     if (providerInfo != null) {
@@ -659,25 +696,22 @@ private fun CardlessHostedAndroidWidget(
             modifier = Modifier.fillMaxSize()
         )
     } else {
-        Box(
-            modifier = Modifier.fillMaxSize(),
-            contentAlignment = Alignment.Center
-        ) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Text(
                 text = "Widget unavailable",
-                style = MaterialTheme.typography.bodyMedium,
-                color = Color.White.copy(alpha = 0.8f)
+                style = MaterialTheme.typography.labelSmall,
+                color = ink.copy(alpha = 0.7f)
             )
         }
     }
 }
 
 private fun updateHostViewSize(hostView: AppWidgetHostView, widthDp: Float, heightDp: Float) {
-    val w = widthDp.toInt().coerceAtLeast(100)
-    val h = heightDp.toInt().coerceAtLeast(80)
+    val w = widthDp.toInt().coerceAtLeast(80)
+    val h = heightDp.toInt().coerceAtLeast(72)
     runCatching {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            hostView.updateAppWidgetSize(android.os.Bundle.EMPTY, listOf(SizeF(w.toFloat(), h.toFloat())))
+            hostView.updateAppWidgetSize(Bundle.EMPTY, listOf(SizeF(w.toFloat(), h.toFloat())))
         } else {
             @Suppress("DEPRECATION")
             hostView.updateAppWidgetSize(null, w, h, w, h)

@@ -63,6 +63,7 @@ import com.glasslauncher.app.ui.theme.LocalGlassPalette
 fun SearchOverlay(
     allApps: List<InstalledApp>,
     iconSize: IconSizeOption,
+    iconStyle: com.glasslauncher.app.data.IconStyleOption = com.glasslauncher.app.data.IconStyleOption.MONO_LINE,
     onDismiss: () -> Unit,
     onLaunchApp: (InstalledApp) -> Unit,
     onLongPressApp: (InstalledApp) -> Unit
@@ -113,7 +114,7 @@ fun SearchOverlay(
                 modifier = Modifier.fillMaxWidth(),
                 shape = CircleShape,
                 baseTint = palette.dialogBaseTint,
-                opacity = 0.90f,
+                opacity = 0.92f,
                 cornerRadiusHint = 28.dp
             ) {
                 Row(
@@ -180,7 +181,7 @@ fun SearchOverlay(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(26.dp),
                 baseTint = palette.dialogBaseTint,
-                opacity = 0.88f,
+                opacity = 0.90f,
                 cornerRadiusHint = 26.dp
             ) {
                 if (filteredApps.isEmpty()) {
@@ -224,15 +225,12 @@ fun SearchOverlay(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                app.icon?.let { drawable ->
-                                    SearchAppIcon(
-                                        drawable = drawable,
-                                        contentDescription = app.label,
-                                        modifier = Modifier
-                                            .size(animatedIconDp)
-                                            .clip(RoundedCornerShape(8.dp))
-                                    )
-                                }
+                                ThemedAppIcon(
+                                    drawable = app.icon,
+                                    contentDescription = app.label,
+                                    iconStyle = iconStyle,
+                                    size = animatedIconDp
+                                )
                                 Text(
                                     text = app.label,
                                     style = MaterialTheme.typography.bodyLarge,

@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.HorizontalDivider
@@ -43,9 +44,13 @@ import androidx.compose.ui.unit.dp
 import com.glasslauncher.app.BuildConfig
 import com.glasslauncher.app.data.AppAlignment
 import com.glasslauncher.app.data.AppSortOrder
-import com.glasslauncher.app.data.GlassThemePreset
+import com.glasslauncher.app.data.ClockStyle
+import com.glasslauncher.app.data.FontStyleOption
+import com.glasslauncher.app.data.IconSizeOption
+import com.glasslauncher.app.data.IconStyleOption
 import com.glasslauncher.app.data.InstalledApp
 import com.glasslauncher.app.data.LauncherSettings
+import com.glasslauncher.app.data.SurfaceEffect
 import com.glasslauncher.app.data.UpdateCheckResult
 import com.glasslauncher.app.data.UpdateChecker
 import com.glasslauncher.app.ui.theme.GlassSurface
@@ -53,6 +58,11 @@ import com.glasslauncher.app.ui.theme.LocalGlassPalette
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
+/**
+ * Detailed Customization Studio panel for fine-tuning Clock design/size/alignment,
+ * Fonts, Icon style & size, Surface Effects, Frost Opacity, Wallpaper vs Theme Backdrop,
+ * Hidden Apps, and in-app Updates.
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun FrostSettingsPopover(
@@ -60,13 +70,20 @@ fun FrostSettingsPopover(
     hiddenApps: List<InstalledApp>,
     hasNotificationAccess: Boolean,
     onDismiss: () -> Unit,
+    onOpenThemeGallery: () -> Unit,
+    onUseThemeBackdropChange: (Boolean) -> Unit,
     onOpacityChange: (Float) -> Unit,
-    onThemeChange: (GlassThemePreset) -> Unit,
-    onSurfaceEffectChange: (com.glasslauncher.app.data.SurfaceEffect) -> Unit,
-    onIconSizeChange: (com.glasslauncher.app.data.IconSizeOption) -> Unit,
+    onSurfaceEffectChange: (SurfaceEffect) -> Unit,
+    onClockStyleChange: (ClockStyle) -> Unit,
+    onClockScaleChange: (Float) -> Unit,
+    onClockAlignmentChange: (AppAlignment) -> Unit,
+    onShowBatteryInClockChange: (Boolean) -> Unit,
+    onTopSpaceFractionChange: (Float) -> Unit,
+    onFontStyleChange: (FontStyleOption) -> Unit,
+    onIconStyleChange: (IconStyleOption) -> Unit,
+    onIconSizeChange: (IconSizeOption) -> Unit,
     onAlignmentChange: (AppAlignment) -> Unit,
     onSortOrderChange: (AppSortOrder) -> Unit,
-    onShowAllAppIconsChange: (Boolean) -> Unit,
     onUnhideApp: (String) -> Unit,
     onOpenNotificationSettings: () -> Unit
 ) {
@@ -76,7 +93,7 @@ fun FrostSettingsPopover(
         modifier = Modifier
             .fillMaxSize()
             .clickable(onClick = onDismiss)
-            .padding(horizontal = 20.dp, vertical = 56.dp),
+            .padding(horizontal = 18.dp, vertical = 48.dp),
         contentAlignment = Alignment.Center
     ) {
         GlassSurface(
@@ -85,7 +102,7 @@ fun FrostSettingsPopover(
                 .clickable(enabled = false, onClick = {}),
             shape = RoundedCornerShape(28.dp),
             baseTint = palette.dialogBaseTint,
-            opacity = 0.94f,
+            opacity = 0.96f,
             cornerRadiusHint = 28.dp
         ) {
             Column(
@@ -101,7 +118,7 @@ fun FrostSettingsPopover(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Frost & Theme",
+                        text = "Customize Studio",
                         style = MaterialTheme.typography.titleMedium,
                         color = palette.primaryTextOnCard
                     )
@@ -113,168 +130,209 @@ fun FrostSettingsPopover(
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Close,
-                            contentDescription = "Close frost settings",
+                            contentDescription = "Close customize studio",
                             tint = palette.primaryTextOnCard
                         )
                     }
                 }
 
-                // Frost Opacity Slider
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
+                // Quick jump to Full-Screen Theme Gallery Carousel
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(palette.accent.copy(alpha = 0.14f))
+                        .clickable {
+                            onDismiss()
+                            onOpenThemeGallery()
+                        }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
                         Text(
-                            text = "Glass Opacity",
-                            style = MaterialTheme.typography.bodyMedium,
+                            text = "Browse Theme Gallery",
+                            style = MaterialTheme.typography.labelLarge,
                             color = palette.primaryTextOnCard
                         )
                         Text(
-                            text = "${(settings.frostOpacity * 100).roundToInt()}%",
+                            text = "Current: ${settings.themePreset.displayName}",
                             style = MaterialTheme.typography.labelSmall,
                             color = palette.secondaryTextOnCard
                         )
                     }
-                    Slider(
-                        value = settings.frostOpacity,
-                        onValueChange = onOpacityChange,
-                        valueRange = 0.10f..0.95f,
-                        colors = SliderDefaults.colors(
-                            thumbColor = palette.accent,
-                            activeTrackColor = palette.accent,
-                            inactiveTrackColor = palette.secondaryTextOnCard.copy(alpha = 0.25f)
+                    Icon(
+                        imageVector = Icons.Outlined.Palette,
+                        contentDescription = null,
+                        tint = palette.accent,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+
+                // CLOCK DESIGN & SIZE
+                SectionLabel("Clock Design")
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ClockStyle.entries.forEach { style ->
+                        ChoicePill(
+                            label = style.displayName,
+                            selected = settings.clockStyle == style,
+                            onClick = { onClockStyleChange(style) }
                         )
-                    )
-                }
-
-                // Surface Effect (Glass, Liquid Glass, Neumorphic, Full Frost, Pure Clear)
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Surface Effect",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.secondaryTextOnCard
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        com.glasslauncher.app.data.SurfaceEffect.entries.forEach { effect ->
-                            ChoicePill(
-                                label = effect.displayName,
-                                selected = settings.surfaceEffect == effect,
-                                onClick = { onSurfaceEffectChange(effect) }
-                            )
-                        }
                     }
                 }
 
-                // Theme Presets
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Color Theme",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.secondaryTextOnCard
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        GlassThemePreset.entries.forEach { preset ->
-                            ChoicePill(
-                                label = preset.displayName,
-                                selected = settings.themePreset == preset,
-                                onClick = { onThemeChange(preset) }
-                            )
-                        }
-                    }
-                }
+                SliderRow(
+                    label = "Clock Size",
+                    valueText = "${(settings.clockScale * 100).roundToInt()}%",
+                    value = settings.clockScale,
+                    range = 0.70f..1.45f,
+                    onValueChange = onClockScaleChange
+                )
 
-                // Icon Size Selector
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Icon Size",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.secondaryTextOnCard
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        com.glasslauncher.app.data.IconSizeOption.entries.forEach { sizeOption ->
-                            ChoicePill(
-                                label = sizeOption.displayName,
-                                selected = settings.iconSize == sizeOption,
-                                onClick = { onIconSizeChange(sizeOption) },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
-                }
-
-                // App List Alignment
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "App List Alignment",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.secondaryTextOnCard
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        AppAlignment.entries.forEach { align ->
-                            ChoicePill(
-                                label = align.displayName,
-                                selected = settings.appAlignment == align,
-                                onClick = { onAlignmentChange(align) },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
-                }
-
-                // Sort Order
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Sort Order",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.secondaryTextOnCard
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        AppSortOrder.entries.forEach { order ->
-                            ChoicePill(
-                                label = order.displayName,
-                                selected = settings.sortOrder == order,
-                                onClick = { onSortOrderChange(order) },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
-                }
-
-                // Toggle Icons in All Apps
+                SectionLabel("Clock Alignment")
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(
-                        text = "Show icons in All Apps",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = palette.primaryTextOnCard
-                    )
-                    Switch(
-                        checked = settings.showAppIconsInAllApps,
-                        onCheckedChange = onShowAllAppIconsChange,
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = palette.onAccent,
-                            checkedTrackColor = palette.accent
+                    AppAlignment.entries.forEach { align ->
+                        ChoicePill(
+                            label = align.displayName,
+                            selected = settings.clockAlignment == align,
+                            onClick = { onClockAlignmentChange(align) },
+                            modifier = Modifier.weight(1f)
                         )
-                    )
+                    }
+                }
+
+                ToggleRow(
+                    label = "Show battery % in clock",
+                    checked = settings.showBatteryInClock,
+                    onCheckedChange = onShowBatteryInClockChange
+                )
+
+                HorizontalDivider(color = palette.secondaryTextOnCard.copy(alpha = 0.2f))
+
+                // FONT FAMILY
+                SectionLabel("Font Style")
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FontStyleOption.entries.forEach { font ->
+                        ChoicePill(
+                            label = font.displayName,
+                            selected = settings.fontStyle == font,
+                            onClick = { onFontStyleChange(font) }
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = palette.secondaryTextOnCard.copy(alpha = 0.2f))
+
+                // ICON STYLE & SIZE
+                SectionLabel("Icon Style")
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    IconStyleOption.entries.forEach { style ->
+                        ChoicePill(
+                            label = style.displayName,
+                            selected = settings.iconStyle == style,
+                            onClick = { onIconStyleChange(style) }
+                        )
+                    }
+                }
+
+                SectionLabel("Icon Size")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    IconSizeOption.entries.forEach { sizeOption ->
+                        ChoicePill(
+                            label = sizeOption.displayName,
+                            selected = settings.iconSize == sizeOption,
+                            onClick = { onIconSizeChange(sizeOption) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = palette.secondaryTextOnCard.copy(alpha = 0.2f))
+
+                // SURFACE EFFECTS, BACKDROP & OPACITY
+                ToggleRow(
+                    label = "Use theme art backdrop (off = system wallpaper)",
+                    checked = settings.useThemeBackdrop,
+                    onCheckedChange = onUseThemeBackdropChange
+                )
+
+                SectionLabel("Surface Effect")
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    SurfaceEffect.entries.forEach { effect ->
+                        ChoicePill(
+                            label = effect.displayName,
+                            selected = settings.surfaceEffect == effect,
+                            onClick = { onSurfaceEffectChange(effect) }
+                        )
+                    }
+                }
+
+                SliderRow(
+                    label = "Glass / Frost Opacity",
+                    valueText = "${(settings.frostOpacity * 100).roundToInt()}%",
+                    value = settings.frostOpacity,
+                    range = 0.10f..0.95f,
+                    onValueChange = onOpacityChange
+                )
+
+                SliderRow(
+                    label = "Top Breathing Space",
+                    valueText = "${(settings.topSpaceFraction * 100).roundToInt()}%",
+                    value = settings.topSpaceFraction,
+                    range = 0.18f..0.70f,
+                    onValueChange = onTopSpaceFractionChange
+                )
+
+                HorizontalDivider(color = palette.secondaryTextOnCard.copy(alpha = 0.2f))
+
+                // APP LIST ALIGNMENT & SORT
+                SectionLabel("App List Alignment")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    AppAlignment.entries.forEach { align ->
+                        ChoicePill(
+                            label = align.displayName,
+                            selected = settings.appAlignment == align,
+                            onClick = { onAlignmentChange(align) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                SectionLabel("Sort Order")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    AppSortOrder.entries.forEach { order ->
+                        ChoicePill(
+                            label = order.displayName,
+                            selected = settings.sortOrder == order,
+                            onClick = { onSortOrderChange(order) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
 
                 if (!hasNotificationAccess) {
@@ -307,11 +365,7 @@ fun FrostSettingsPopover(
                 if (hiddenApps.isNotEmpty()) {
                     HorizontalDivider(color = palette.secondaryTextOnCard.copy(alpha = 0.2f))
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = "Hidden Apps (${hiddenApps.size})",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.secondaryTextOnCard
-                        )
+                        SectionLabel("Hidden Apps (${hiddenApps.size})")
                         hiddenApps.forEach { app ->
                             Row(
                                 modifier = Modifier
@@ -338,11 +392,89 @@ fun FrostSettingsPopover(
                     }
                 }
 
-                // App Version & In-App Update Check
                 HorizontalDivider(color = palette.secondaryTextOnCard.copy(alpha = 0.2f))
                 UpdateSection()
             }
         }
+    }
+}
+
+@Composable
+private fun SectionLabel(text: String) {
+    val palette = LocalGlassPalette.current
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelSmall,
+        color = palette.secondaryTextOnCard
+    )
+}
+
+@Composable
+private fun ToggleRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    val palette = LocalGlassPalette.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = palette.primaryTextOnCard,
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 12.dp)
+        )
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = palette.onAccent,
+                checkedTrackColor = palette.accent
+            )
+        )
+    }
+}
+
+@Composable
+private fun SliderRow(
+    label: String,
+    valueText: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    onValueChange: (Float) -> Unit
+) {
+    val palette = LocalGlassPalette.current
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium,
+                color = palette.primaryTextOnCard
+            )
+            Text(
+                text = valueText,
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.secondaryTextOnCard
+            )
+        }
+        Slider(
+            value = value,
+            onValueChange = onValueChange,
+            valueRange = range,
+            colors = SliderDefaults.colors(
+                thumbColor = palette.accent,
+                activeTrackColor = palette.accent,
+                inactiveTrackColor = palette.secondaryTextOnCard.copy(alpha = 0.25f)
+            )
+        )
     }
 }
 
@@ -425,7 +557,7 @@ private fun ChoicePill(
                 else palette.secondaryTextOnCard.copy(alpha = 0.14f)
             )
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .padding(horizontal = 13.dp, vertical = 9.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(

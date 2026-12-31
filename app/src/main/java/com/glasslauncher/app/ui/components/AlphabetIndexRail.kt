@@ -140,7 +140,7 @@ fun AlphabetIndexRail(
                     .size(46.dp)
                     .shadow(8.dp, CircleShape)
                     .clip(CircleShape)
-                    .background(Color.White.copy(alpha = 0.94f)),
+                    .background(palette.accent),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
@@ -149,7 +149,7 @@ fun AlphabetIndexRail(
                         fontSize = 20.sp,
                         fontWeight = FontWeight.Bold
                     ),
-                    color = Color(0xFF1A1C1B)
+                    color = palette.onAccent
                 )
             }
         }
@@ -199,17 +199,23 @@ fun AlphabetIndexRail(
                     text = letter.toString(),
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontSize = 11.5.sp,
-                        fontWeight = if (isSelected || gaussian > 0.45f) FontWeight.Bold else FontWeight.SemiBold,
-                        shadow = Shadow(
-                            color = Color.Black.copy(alpha = 0.55f),
-                            offset = Offset(0f, 1.5f),
-                            blurRadius = 4f
-                        )
+                        fontWeight = if (isSelected || gaussian > 0.45f) FontWeight.Bold else FontWeight.Medium,
+                        shadow = if (palette.isDark) {
+                            Shadow(
+                                color = Color.Black.copy(alpha = 0.50f),
+                                offset = Offset(0f, 1.5f),
+                                blurRadius = 4f
+                            )
+                        } else {
+                            Shadow.None
+                        }
                     ),
                     color = if (isSelected) {
-                        Color.White
+                        palette.wallpaperOverlayText
                     } else {
-                        palette.wallpaperOverlayText.copy(alpha = (0.78f + 0.22f * gaussian * waveFactor).coerceAtMost(1f))
+                        palette.wallpaperOverlayText.copy(
+                            alpha = (0.45f + 0.55f * gaussian * waveFactor).coerceAtMost(1f)
+                        )
                     },
                     modifier = Modifier
                         .graphicsLayer {

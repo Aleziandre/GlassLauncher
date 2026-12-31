@@ -8,11 +8,13 @@ import android.net.Uri
 import android.provider.Settings
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -40,8 +42,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -53,18 +53,21 @@ import com.glasslauncher.app.ui.theme.LocalGlassPalette
 import kotlin.math.PI
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
- * Cardless, free-form rotary Volume Knob & Brightness control widget
- * that floats directly over the wallpaper.
+ * Standalone, cardless, grid-resizable Rotary Volume Knob widget.
+ * Scales cleanly to any grid cell span (1x1 up to 4x4).
  */
 @Composable
-fun VolumeBrightnessWidgetCard(
+fun VolumeKnobWidget(
+    interactive: Boolean,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalGlassPalette.current
+    val ink = palette.wallpaperOverlayText
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
 
@@ -81,16 +84,6 @@ fun VolumeBrightnessWidgetCard(
         )
     }
 
-    var brightnessFraction by remember {
-        mutableFloatStateOf(readSystemBrightnessFraction(context))
-    }
-
-    val textShadow = Shadow(
-        color = Color.Black.copy(alpha = 0.55f),
-        offset = Offset(0f, 1.5f),
-        blurRadius = 6f
-    )
-
     fun applyVolume(newFraction: Float) {
         val clamped = newFraction.coerceIn(0f, 1f)
         val oldStep = (volumeFraction * maxVolume).roundToInt()
@@ -102,6 +95,143 @@ fun VolumeBrightnessWidgetCard(
                 audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, newStep, 0)
             }
         }
+    }
+
+    fun offsetToFraction(pos: Offset, center: Offset): Float {
+        val dx = pos.x - center.x
+        val dy = pos.y - center.y
+        var angle = (atan2(dy.toDouble(), dx.toDouble()) * 180.0 / PI).toFloat()
+        if (angle < 0f) angle += 360f
+        val normalized = if (angle < 90f) angle + 360f else angle
+        return ((normalized - 135f) / 270f).coerceIn(0f, 1f)
+    }
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(4.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        val dialSize = (min(maxWidth.value, maxHeight.value) - 24f).coerceIn(58f, 150f).dp
+
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(dialSize)
+                    .then(
+                        if (interactive) {
+                            Modifier
+                                .pointerInput(Unit) {
+                                    detectDragGestures { change, _ ->
+                                        change.consume()
+                                        val c = Offset(size.width / 2f, size.height / 2f)
+                                        applyVolume(offsetToFraction(change.position, c))
+                                    }
+                                }
+                                .pointerInput(Unit) {
+                                    detectTapGestures(
+                                        onDoubleTap = {
+                                            if (volumeFraction > 0.01f) applyVolume(0f) else applyVolume(0.5f)
+                                        },
+                                        onTap = { pos ->
+                                            val c = Offset(size.width / 2f, size.height / 2f)
+                                            if ((pos - c).getDistance() < size.width * 0.25f) {
+                                                if (volumeFraction > 0.01f) applyVolume(0f) else applyVolume(0.5f)
+                                            } else {
+                                                applyVolume(offsetToFraction(pos, c))
+                                            }
+                                        }
+                                    )
+                                }
+                        } else {
+                            Modifier
+                        }
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Canvas(modifier = Modifier.size(dialSize)) {
+                    val strokeW = (size.minDimension * 0.075f).coerceIn(4.dp.toPx(), 8.dp.toPx())
+                    val inset = strokeW / 2f + 4.dp.toPx()
+                    val arcSize = Size(size.width - inset * 2, size.height - inset * 2)
+                    val topLeft = Offset(inset, inset)
+
+                    drawArc(
+                        color = ink.copy(alpha = 0.22f),
+                        startAngle = 135f,
+                        sweepAngle = 270f,
+                        useCenter = false,
+                        topLeft = topLeft,
+                        size = arcSize,
+                        style = Stroke(width = strokeW, cap = StrokeCap.Round)
+                    )
+
+                    drawArc(
+                        color = ink,
+                        startAngle = 135f,
+                        sweepAngle = 270f * volumeFraction.coerceIn(0f, 1f),
+                        useCenter = false,
+                        topLeft = topLeft,
+                        size = arcSize,
+                        style = Stroke(width = strokeW, cap = StrokeCap.Round)
+                    )
+
+                    val innerR = size.minDimension * 0.28f
+                    drawCircle(
+                        color = ink.copy(alpha = 0.08f),
+                        radius = innerR,
+                        center = center
+                    )
+
+                    val angleRad = Math.toRadians((135f + 270f * volumeFraction.coerceIn(0f, 1f)).toDouble())
+                    val dotR = size.minDimension * 0.21f
+                    drawCircle(
+                        color = ink,
+                        radius = 3.dp.toPx(),
+                        center = Offset(
+                            center.x + (dotR * cos(angleRad)).toFloat(),
+                            center.y + (dotR * sin(angleRad)).toFloat()
+                        )
+                    )
+                }
+
+                Icon(
+                    imageVector = if (volumeFraction <= 0.01f) {
+                        Icons.AutoMirrored.Outlined.VolumeOff
+                    } else {
+                        Icons.AutoMirrored.Outlined.VolumeUp
+                    },
+                    contentDescription = "Volume",
+                    tint = ink,
+                    modifier = Modifier.size((dialSize.value * 0.24f).coerceIn(14f, 26f).dp)
+                )
+            }
+
+            Text(
+                text = "VOL ${(volumeFraction * 100).roundToInt()}%",
+                style = MaterialTheme.typography.labelSmall,
+                color = ink.copy(alpha = 0.85f)
+            )
+        }
+    }
+}
+
+/**
+ * Standalone, cardless, grid-resizable Brightness control widget.
+ */
+@Composable
+fun BrightnessWidget(
+    interactive: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalGlassPalette.current
+    val ink = palette.wallpaperOverlayText
+    val context = LocalContext.current
+
+    var brightnessFraction by remember {
+        mutableFloatStateOf(readSystemBrightnessFraction(context))
     }
 
     fun applyBrightness(newFraction: Float) {
@@ -129,36 +259,16 @@ fun VolumeBrightnessWidgetCard(
         }
     }
 
-    // Free-form layout with NO card behind it
-    Row(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = 4.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .padding(horizontal = 6.dp, vertical = 4.dp),
+        contentAlignment = Alignment.Center
     ) {
-        // Rotary Volume Knob
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            RotaryVolumeKnob(
-                fraction = volumeFraction,
-                onFractionChange = ::applyVolume,
-                onToggleMute = {
-                    if (volumeFraction > 0.01f) applyVolume(0f) else applyVolume(0.5f)
-                }
-            )
-            Text(
-                text = "Vol ${(volumeFraction * 100).roundToInt()}%",
-                style = MaterialTheme.typography.labelSmall.copy(shadow = textShadow),
-                color = Color.White
-            )
-        }
+        val showPresets = maxHeight >= 112.dp && maxWidth >= 120.dp
 
-        // Brightness Slider + Quick Presets
         Column(
-            modifier = Modifier.weight(1f),
+            modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Row(
@@ -167,7 +277,7 @@ fun VolumeBrightnessWidgetCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
@@ -177,178 +287,75 @@ fun VolumeBrightnessWidgetCard(
                             Icons.Outlined.BrightnessHigh
                         },
                         contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(18.dp)
+                        tint = ink,
+                        modifier = Modifier.size(16.dp)
                     )
                     Text(
-                        text = "Brightness",
-                        style = MaterialTheme.typography.labelLarge.copy(shadow = textShadow),
-                        color = Color.White
+                        text = "LIGHT",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ink
                     )
                 }
                 Text(
                     text = "${(brightnessFraction * 100).roundToInt()}%",
-                    style = MaterialTheme.typography.labelSmall.copy(shadow = textShadow),
-                    color = Color.White.copy(alpha = 0.9f)
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ink.copy(alpha = 0.85f)
                 )
             }
 
             Slider(
                 value = brightnessFraction,
+                enabled = interactive,
                 onValueChange = ::applyBrightness,
                 valueRange = 0.05f..1f,
                 colors = SliderDefaults.colors(
-                    thumbColor = Color.White,
-                    activeTrackColor = Color.White,
-                    inactiveTrackColor = Color.White.copy(alpha = 0.32f)
+                    thumbColor = ink,
+                    activeTrackColor = ink,
+                    inactiveTrackColor = ink.copy(alpha = 0.24f)
                 )
             )
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                listOf("25%" to 0.25f, "60%" to 0.60f, "100%" to 1.0f).forEach { (label, level) ->
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.18f))
-                            .clickable { applyBrightness(level) }
-                            .padding(vertical = 5.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelSmall.copy(shadow = textShadow),
-                            color = Color.White
-                        )
-                    }
-                }
-            }
-
-            if (!Settings.System.canWrite(context)) {
-                Text(
-                    text = "Tap to allow system-wide brightness",
-                    style = MaterialTheme.typography.labelSmall.copy(shadow = textShadow),
-                    color = palette.accent,
-                    modifier = Modifier.clickable {
-                        val intent = Intent(
-                            Settings.ACTION_MANAGE_WRITE_SETTINGS,
-                            Uri.parse("package:${context.packageName}")
-                        ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-                        context.startActivity(intent)
-                    }
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun RotaryVolumeKnob(
-    fraction: Float,
-    onFractionChange: (Float) -> Unit,
-    onToggleMute: () -> Unit
-) {
-    val palette = LocalGlassPalette.current
-    val knobSize = 90.dp
-
-    fun offsetToFraction(pos: Offset, center: Offset): Float {
-        val dx = pos.x - center.x
-        val dy = pos.y - center.y
-        var angle = (atan2(dy.toDouble(), dx.toDouble()) * 180.0 / PI).toFloat()
-        if (angle < 0f) angle += 360f
-        val normalized = if (angle < 90f) angle + 360f else angle
-        return ((normalized - 135f) / 270f).coerceIn(0f, 1f)
-    }
-
-    Box(
-        modifier = Modifier
-            .size(knobSize)
-            .pointerInput(Unit) {
-                detectDragGestures { change, _ ->
-                    change.consume()
-                    val center = Offset(size.width / 2f, size.height / 2f)
-                    onFractionChange(offsetToFraction(change.position, center))
-                }
-            }
-            .pointerInput(Unit) {
-                detectTapGestures(
-                    onDoubleTap = { onToggleMute() },
-                    onTap = { pos ->
-                        val center = Offset(size.width / 2f, size.height / 2f)
-                        val dist = (pos - center).getDistance()
-                        if (dist < size.width * 0.24f) {
-                            onToggleMute()
-                        } else {
-                            onFractionChange(offsetToFraction(pos, center))
+            if (showPresets) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf("25%" to 0.25f, "65%" to 0.65f, "100%" to 1.0f).forEach { (label, level) ->
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(CircleShape)
+                                .border(0.75.dp, ink.copy(alpha = 0.30f), CircleShape)
+                                .background(ink.copy(alpha = 0.08f))
+                                .clickable(enabled = interactive) { applyBrightness(level) }
+                                .padding(vertical = 4.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ink
+                            )
                         }
                     }
-                )
-            },
-        contentAlignment = Alignment.Center
-    ) {
-        Canvas(modifier = Modifier.size(knobSize)) {
-            val strokeWidth = 7.dp.toPx()
-            val inset = strokeWidth / 2f + 4.dp.toPx()
-            val arcSize = Size(size.width - inset * 2, size.height - inset * 2)
-            val topLeft = Offset(inset, inset)
+                }
 
-            // Track arc (270° sweep)
-            drawArc(
-                color = Color.White.copy(alpha = 0.28f),
-                startAngle = 135f,
-                sweepAngle = 270f,
-                useCenter = false,
-                topLeft = topLeft,
-                size = arcSize,
-                style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
-            )
-
-            // Active volume arc
-            drawArc(
-                color = Color.White,
-                startAngle = 135f,
-                sweepAngle = 270f * fraction.coerceIn(0f, 1f),
-                useCenter = false,
-                topLeft = topLeft,
-                size = arcSize,
-                style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
-            )
-
-            // Translucent dial core
-            val innerRadius = size.minDimension * 0.29f
-            drawCircle(
-                color = Color.Black.copy(alpha = 0.28f),
-                radius = innerRadius,
-                center = center
-            )
-
-            // Dial indicator dot
-            val angleRad = Math.toRadians((135f + 270f * fraction.coerceIn(0f, 1f)).toDouble())
-            val dotRadius = size.minDimension * 0.21f
-            val dotCenter = Offset(
-                x = center.x + (dotRadius * cos(angleRad)).toFloat(),
-                y = center.y + (dotRadius * sin(angleRad)).toFloat()
-            )
-            drawCircle(
-                color = palette.accent,
-                radius = 3.5.dp.toPx(),
-                center = dotCenter
-            )
+                if (!Settings.System.canWrite(context) && interactive) {
+                    Text(
+                        text = "Allow system brightness",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ink.copy(alpha = 0.72f),
+                        modifier = Modifier.clickable {
+                            val intent = Intent(
+                                Settings.ACTION_MANAGE_WRITE_SETTINGS,
+                                Uri.parse("package:${context.packageName}")
+                            ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                            context.startActivity(intent)
+                        }
+                    )
+                }
+            }
         }
-
-        Icon(
-            imageVector = if (fraction <= 0.01f) {
-                Icons.AutoMirrored.Outlined.VolumeOff
-            } else {
-                Icons.AutoMirrored.Outlined.VolumeUp
-            },
-            contentDescription = "Toggle mute",
-            tint = Color.White,
-            modifier = Modifier.size(20.dp)
-        )
     }
 }
 

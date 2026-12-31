@@ -19,11 +19,16 @@ data class AppNotificationItem(
 )
 
 @Serializable
-enum class GlassThemePreset(val displayName: String) {
-    LIGHT_MIST("Light Mist"),
-    DARK_SMOKE("Dark Smoke"),
-    WARM_SAND("Warm Sand"),
-    MIDNIGHT_GLASS("Midnight")
+enum class GlassThemePreset(
+    val displayName: String,
+    val subtitle: String
+) {
+    OBSIDIAN_MONO("Obsidian Mono", "Minimal black & white"),
+    SAKURA_INK("Sakura Ink", "Botanical blush & espresso"),
+    SUNSET_STREET("Sunset Street", "Warm twilight dusk"),
+    COBALT_WAVE("Cobalt Wave", "Deep indigo glass"),
+    PAPER_MINIMAL("Paper Minimal", "Crisp light monochrome"),
+    WALLPAPER_GLASS("Wallpaper Glass", "Your live wallpaper")
 }
 
 @Serializable
@@ -36,11 +41,38 @@ enum class SurfaceEffect(val displayName: String) {
 }
 
 @Serializable
+enum class ClockStyle(val displayName: String) {
+    SPLIT_DAY("Split Day"),
+    MINIMAL_CLASSIC("Minimal"),
+    CHUNKY_RETRO("Chunky"),
+    STACKED_ARCH("Stacked"),
+    ANALOG_HAIRLINE("Analog")
+}
+
+@Serializable
+enum class FontStyleOption(val displayName: String) {
+    GEOMETRIC("Geometric"),
+    THIN_MINIMAL("Thin"),
+    MONO_TECH("Mono"),
+    EDITORIAL_SERIF("Serif"),
+    SOFT_ROUNDED("Soft"),
+    BOLD_DISPLAY("Bold")
+}
+
+@Serializable
+enum class IconStyleOption(val displayName: String) {
+    MONO_LINE("Monochrome"),
+    TINTED_BADGE("Tinted Badge"),
+    ORIGINAL_COLOR("Full Color"),
+    NONE("Text Only")
+}
+
+@Serializable
 enum class IconSizeOption(val displayName: String, val sizeDp: Int) {
     SMALL("Small", 22),
     MEDIUM("Medium", 28),
-    LARGE("Large", 36),
-    XL("XL", 44)
+    LARGE("Large", 34),
+    XL("XL", 42)
 }
 
 @Serializable
@@ -73,44 +105,78 @@ data class NoteItem(
 
 @Serializable
 enum class BuiltInWidgetType(val displayName: String) {
-    VOLUME_BRIGHTNESS("Volume & Brightness"),
-    CLOCK_SUMMARY("Clock & Date"),
-    BATTERY_STATUS("Device Status"),
+    VOLUME_KNOB("Volume Knob"),
+    BRIGHTNESS_BAR("Brightness"),
+    CLOCK_WIDGET("Custom Clock"),
+    BATTERY_STATUS("Battery"),
     QUICK_FOCUS("Focus Counter")
 }
 
 @Serializable
-data class WidgetSizeSpec(
-    val widthFraction: Float = 1.0f,
-    val heightDp: Float = 180f
+data class WidgetGridPlacement(
+    val widgetKey: String,
+    val col: Int = 0,
+    val row: Int = 0,
+    val colSpan: Int = 2,
+    val rowSpan: Int = 2
 )
 
 @Serializable
 data class LauncherSettings(
-    val themePreset: GlassThemePreset = GlassThemePreset.LIGHT_MIST,
+    val themePreset: GlassThemePreset = GlassThemePreset.OBSIDIAN_MONO,
     val surfaceEffect: SurfaceEffect = SurfaceEffect.GLASSMORPHISM,
+    val useThemeBackdrop: Boolean = true,
     val frostOpacity: Float = 0.25f,
-    val iconSize: IconSizeOption = IconSizeOption.LARGE,
+    val clockStyle: ClockStyle = ClockStyle.SPLIT_DAY,
+    val clockScale: Float = 1.0f,
+    val clockAlignment: AppAlignment = AppAlignment.CENTER,
+    val showBatteryInClock: Boolean = true,
+    val topSpaceFraction: Float = 0.34f,
+    val fontStyle: FontStyleOption = FontStyleOption.GEOMETRIC,
+    val iconStyle: IconStyleOption = IconStyleOption.MONO_LINE,
+    val iconSize: IconSizeOption = IconSizeOption.MEDIUM,
     val appAlignment: AppAlignment = AppAlignment.LEFT,
     val sortOrder: AppSortOrder = AppSortOrder.ALPHABETICAL_ASC,
-    val showAppIconsInAllApps: Boolean = true,
-    val showFavoritesIcons: Boolean = true,
     val favoritePackages: List<String> = emptyList(),
     val hiddenPackages: Set<String> = emptySet(),
     val enabledBuiltInWidgets: List<BuiltInWidgetType> = listOf(
-        BuiltInWidgetType.VOLUME_BRIGHTNESS,
-        BuiltInWidgetType.CLOCK_SUMMARY,
+        BuiltInWidgetType.VOLUME_KNOB,
+        BuiltInWidgetType.BRIGHTNESS_BAR,
+        BuiltInWidgetType.CLOCK_WIDGET,
         BuiltInWidgetType.BATTERY_STATUS
     ),
     val hostedAppWidgetIds: List<Int> = emptyList(),
-    val widgetSizes: Map<String, WidgetSizeSpec> = emptyMap(),
+    val widgetPlacements: Map<String, WidgetGridPlacement> = defaultWidgetPlacements(),
     val tasks: List<TaskItem> = defaultTasks(),
     val notes: List<NoteItem> = defaultNotes()
 ) {
     companion object {
+        fun defaultWidgetPlacements(): Map<String, WidgetGridPlacement> = mapOf(
+            "builtin_${BuiltInWidgetType.VOLUME_KNOB.name}" to WidgetGridPlacement(
+                widgetKey = "builtin_${BuiltInWidgetType.VOLUME_KNOB.name}",
+                col = 0, row = 0, colSpan = 2, rowSpan = 2
+            ),
+            "builtin_${BuiltInWidgetType.BRIGHTNESS_BAR.name}" to WidgetGridPlacement(
+                widgetKey = "builtin_${BuiltInWidgetType.BRIGHTNESS_BAR.name}",
+                col = 2, row = 0, colSpan = 2, rowSpan = 2
+            ),
+            "builtin_${BuiltInWidgetType.CLOCK_WIDGET.name}" to WidgetGridPlacement(
+                widgetKey = "builtin_${BuiltInWidgetType.CLOCK_WIDGET.name}",
+                col = 0, row = 2, colSpan = 4, rowSpan = 2
+            ),
+            "builtin_${BuiltInWidgetType.BATTERY_STATUS.name}" to WidgetGridPlacement(
+                widgetKey = "builtin_${BuiltInWidgetType.BATTERY_STATUS.name}",
+                col = 0, row = 4, colSpan = 2, rowSpan = 1
+            ),
+            "builtin_${BuiltInWidgetType.QUICK_FOCUS.name}" to WidgetGridPlacement(
+                widgetKey = "builtin_${BuiltInWidgetType.QUICK_FOCUS.name}",
+                col = 2, row = 4, colSpan = 2, rowSpan = 1
+            )
+        )
+
         fun defaultTasks(): List<TaskItem> = listOf(
             TaskItem(id = "t1", title = "Morning run in the park", isCompleted = true),
-            TaskItem(id = "t2", title = "Finalize launcher frost opacity", isCompleted = false),
+            TaskItem(id = "t2", title = "Customize monochrome launcher theme", isCompleted = false),
             TaskItem(id = "t3", title = "Pick up espresso beans", isCompleted = false)
         )
 
@@ -118,7 +184,7 @@ data class LauncherSettings(
             NoteItem(
                 id = "n1",
                 title = "Ideas",
-                body = "Keep the home screen calm and uncluttered. Swipe left for widgets, right for quick thoughts."
+                body = "Swipe right for your widget grid, left for tasks & notes, down to search apps."
             )
         )
     }

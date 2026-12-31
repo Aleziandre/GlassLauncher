@@ -31,6 +31,7 @@ import com.glasslauncher.app.ui.components.AppContextDialog
 import com.glasslauncher.app.ui.components.FrostSettingsPopover
 import com.glasslauncher.app.ui.components.SearchOverlay
 import com.glasslauncher.app.ui.theme.GlassLauncherTheme
+import com.glasslauncher.app.ui.theme.ThemeBackdrop
 import com.glasslauncher.app.viewmodel.LauncherViewModel
 import kotlinx.coroutines.launch
 import kotlin.math.absoluteValue
@@ -47,13 +48,14 @@ fun LauncherRootScreen(
     val settings = uiState.settings
 
     // 3-pane horizontal swipe layout:
-    // Page 0: Widgets (swipe left-to-right from Home)
-    // Page 1: Home (default)
-    // Page 2: Notes & Tasks (swipe right-to-left from Home)
+    // Page 0: Movable 4-Column Widgets Grid (swipe left-to-right from Home)
+    // Page 1: Minimal Monochrome Home (default)
+    // Page 2: Notes & Tasks with focus fade-away (swipe right-to-left from Home)
     val pagerState = rememberPagerState(initialPage = 1, pageCount = { 3 })
     val scope = rememberCoroutineScope()
 
-    var showFrostSettings by remember { mutableStateOf(false) }
+    var showThemeStudio by remember { mutableStateOf(false) }
+    var showCustomizeStudio by remember { mutableStateOf(false) }
     var showSearchOverlay by remember { mutableStateOf(false) }
     var selectedContextApp by remember { mutableStateOf<InstalledApp?>(null) }
     var lastContextApp by remember { mutableStateOf<InstalledApp?>(null) }
@@ -61,9 +63,9 @@ fun LauncherRootScreen(
         lastContextApp = selectedContextApp
     }
 
-    val isOverlayOpen = showFrostSettings || showSearchOverlay || selectedContextApp != null
+    val isOverlayOpen = showThemeStudio || showCustomizeStudio || showSearchOverlay || selectedContextApp != null
 
-    // Smoothly fade away the entire background when Settings, Search, or App Options is opened
+    // Smoothly fade away the entire launcher foreground when Settings, Search, Theme Studio, or App Options opens
     val backgroundAlpha by animateFloatAsState(
         targetValue = if (isOverlayOpen) 0f else 1f,
         animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
@@ -75,12 +77,12 @@ fun LauncherRootScreen(
         label = "backgroundFadeScale"
     )
 
-    // Pressing Back closes overlays or returns to the center Home page
     BackHandler(enabled = true) {
         when {
             selectedContextApp != null -> selectedContextApp = null
             showSearchOverlay -> showSearchOverlay = false
-            showFrostSettings -> showFrostSettings = false
+            showCustomizeStudio -> showCustomizeStudio = false
+            showThemeStudio -> showThemeStudio = false
             pagerState.currentPage != 1 -> scope.launch { pagerState.animateScrollToPage(1) }
         }
     }
@@ -88,10 +90,18 @@ fun LauncherRootScreen(
     GlassLauncherTheme(
         preset = settings.themePreset,
         frostOpacity = settings.frostOpacity,
-        surfaceEffect = settings.surfaceEffect
+        surfaceEffect = settings.surfaceEffect,
+        fontStyle = settings.fontStyle
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            // Main 3-pane launcher content (fades smoothly away when an overlay is active)
+            // Signature Theme Art Backdrop (or transparent for live Android wallpaper)
+            ThemeBackdrop(
+                preset = settings.themePreset,
+                useThemeBackdrop = settings.useThemeBackdrop,
+                modifier = Modifier.fillMaxSize()
+            )
+
+            // Main 3-Pane Launcher Pager (fades smoothly away when an overlay is open)
             HorizontalPager(
                 state = pagerState,
                 modifier = Modifier
@@ -116,25 +126,21 @@ fun LauncherRootScreen(
 
                 when (page) {
                     0 -> WidgetsPanel(
-                        enabledBuiltInWidgets = settings.enabledBuiltInWidgets,
-                        hostedAppWidgetIds = settings.hostedAppWidgetIds,
-                        widgetSizes = settings.widgetSizes,
+                        settings = settings,
                         appWidgetHost = appWidgetHost,
                         appWidgetManager = appWidgetManager,
                         onToggleBuiltInWidget = viewModel::toggleBuiltInWidget,
                         onPickSystemWidget = onPickSystemWidget,
                         onRemoveSystemWidget = onRemoveSystemWidget,
-                        onResizeWidget = viewModel::updateWidgetSize,
+                        onMoveOrResizeWidget = viewModel::updateWidgetPlacement,
                         onBackToApps = { scope.launch { pagerState.animateScrollToPage(1) } },
                         modifier = pageModifier
                     )
 
                     1 -> HomePanel(
                         uiState = uiState,
-                        currentPage = pagerState.currentPage,
-                        onOpenWidgets = { scope.launch { pagerState.animateScrollToPage(0) } },
-                        onOpenNotes = { scope.launch { pagerState.animateScrollToPage(2) } },
-                        onOpenSettings = { showFrostSettings = !showFrostSettings },
+                        onOpenThemeGallery = { showThemeStudio = true },
+                        onOpenCustomize = { showCustomizeStudio = true },
                         onOpenSearch = { showSearchOverlay = true },
                         onLaunchApp = viewModel::launchApp,
                         onLongPressApp = { app -> selectedContextApp = app },
@@ -156,7 +162,24 @@ fun LauncherRootScreen(
                 }
             }
 
-            // Swipe-Down Search Bar Overlay (slides down smoothly from top)
+            // Full-Screen Theme Studio Gallery Carousel
+            AnimatedVisibility(
+                visible = showThemeStudio,
+                enter = fadeIn(tween(260)) + scaleIn(tween(300, easing = FastOutSlowInEasing), initialScale = 0.94f),
+                exit = fadeOut(tween(200)) + scaleOut(tween(220), targetScale = 0.96f)
+            ) {
+                ThemeStudioScreen(
+                    currentPreset = settings.themePreset,
+                    onApplyTheme = viewModel::applyFullTheme,
+                    onOpenCustomize = {
+                        showThemeStudio = false
+                        showCustomizeStudio = true
+                    },
+                    onClose = { showThemeStudio = false }
+                )
+            }
+
+            // Swipe-Down Search Bar Overlay
             AnimatedVisibility(
                 visible = showSearchOverlay,
                 enter = fadeIn(tween(220)) + slideInVertically(tween(280, easing = FastOutSlowInEasing)) { -it / 4 },
@@ -165,15 +188,16 @@ fun LauncherRootScreen(
                 SearchOverlay(
                     allApps = uiState.allApps,
                     iconSize = settings.iconSize,
+                    iconStyle = settings.iconStyle,
                     onDismiss = { showSearchOverlay = false },
                     onLaunchApp = viewModel::launchApp,
                     onLongPressApp = { app -> selectedContextApp = app }
                 )
             }
 
-            // Frost Opacity, Surface Effect & Theme Settings Popover
+            // Detailed Customize Studio (Clocks, Fonts, Icons, Frost, Backdrop, Updates)
             AnimatedVisibility(
-                visible = showFrostSettings,
+                visible = showCustomizeStudio,
                 enter = fadeIn(tween(240)) + scaleIn(tween(280, easing = FastOutSlowInEasing), initialScale = 0.92f),
                 exit = fadeOut(tween(180)) + scaleOut(tween(200), targetScale = 0.94f)
             ) {
@@ -181,20 +205,27 @@ fun LauncherRootScreen(
                     settings = settings,
                     hiddenApps = uiState.hiddenApps,
                     hasNotificationAccess = uiState.hasNotificationAccess,
-                    onDismiss = { showFrostSettings = false },
+                    onDismiss = { showCustomizeStudio = false },
+                    onOpenThemeGallery = { showThemeStudio = true },
+                    onUseThemeBackdropChange = viewModel::setUseThemeBackdrop,
                     onOpacityChange = viewModel::setFrostOpacity,
-                    onThemeChange = viewModel::setThemePreset,
                     onSurfaceEffectChange = viewModel::setSurfaceEffect,
+                    onClockStyleChange = viewModel::setClockStyle,
+                    onClockScaleChange = viewModel::setClockScale,
+                    onClockAlignmentChange = viewModel::setClockAlignment,
+                    onShowBatteryInClockChange = viewModel::setShowBatteryInClock,
+                    onTopSpaceFractionChange = viewModel::setTopSpaceFraction,
+                    onFontStyleChange = viewModel::setFontStyle,
+                    onIconStyleChange = viewModel::setIconStyle,
                     onIconSizeChange = viewModel::setIconSize,
                     onAlignmentChange = viewModel::setAppAlignment,
                     onSortOrderChange = viewModel::setSortOrder,
-                    onShowAllAppIconsChange = viewModel::setShowAppIconsInAllApps,
                     onUnhideApp = viewModel::toggleHidden,
                     onOpenNotificationSettings = viewModel::openNotificationSettings
                 )
             }
 
-            // Long-press App Options & Notifications Popover
+            // Long-Press App Options & Live Notifications Dialog
             AnimatedVisibility(
                 visible = selectedContextApp != null,
                 enter = fadeIn(tween(220)) + slideInVertically(tween(260, easing = FastOutSlowInEasing)) { it / 4 },
