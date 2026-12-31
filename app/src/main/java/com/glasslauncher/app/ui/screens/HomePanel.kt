@@ -1,0 +1,595 @@
+package com.glasslauncher.app.ui.screens
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.Drawable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ChevronLeft
+import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.glasslauncher.app.data.AppAlignment
+import com.glasslauncher.app.data.AppNotificationItem
+import com.glasslauncher.app.data.AppSortOrder
+import com.glasslauncher.app.data.InstalledApp
+import com.glasslauncher.app.ui.components.AlphabetIndexRail
+import com.glasslauncher.app.ui.theme.GlassSurface
+import com.glasslauncher.app.ui.theme.LocalFrostOpacity
+import com.glasslauncher.app.ui.theme.LocalGlassPalette
+import com.glasslauncher.app.viewmodel.LauncherUiState
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun HomePanel(
+    uiState: LauncherUiState,
+    currentPage: Int,
+    onOpenWidgets: () -> Unit,
+    onOpenNotes: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onLaunchApp: (InstalledApp) -> Unit,
+    onLongPressApp: (InstalledApp) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalGlassPalette.current
+    val frostOpacity = LocalFrostOpacity.current
+    val haptic = LocalHapticFeedback.current
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+
+    // Live clock & date updated every 15 seconds
+    var currentTime by remember { mutableStateOf(Date()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            currentTime = Date()
+            delay(15_000L)
+        }
+    }
+    val timeText = remember(currentTime) {
+        SimpleDateFormat("h:mm", Locale.getDefault()).format(currentTime)
+    }
+    val dateText = remember(currentTime) {
+        SimpleDateFormat("EEE, MMM d", Locale.getDefault()).format(currentTime)
+    }
+
+    // Build A-Z index mapping for the visible apps
+    val indexLetters = remember(uiState.visibleApps) {
+        uiState.visibleApps
+            .mapNotNull { it.label.firstOrNull()?.uppercaseChar() }
+            .map { if (it in 'A'..'Z') it else '#' }
+            .distinct()
+    }
+
+    // Header item count before the visible apps items in LazyColumn
+    val favCount = uiState.favoriteApps.size
+    val allAppsStartIndex = remember(favCount) {
+        // item 0 = wallpaper zone
+        // item 1 = sheet top handle + favorites header
+        // items 2..(2 + favCount - 1) = favorite rows (if any)
+        // next item = all apps header
+        2 + favCount + 1
+    }
+
+    val activeLetter by remember(uiState.visibleApps, allAppsStartIndex) {
+        derivedStateOf {
+            val firstIdx = (listState.firstVisibleItemIndex - allAppsStartIndex).coerceAtLeast(0)
+            uiState.visibleApps.getOrNull(firstIdx)?.label?.firstOrNull()?.uppercaseChar()
+                ?.let { if (it in 'A'..'Z') it else '#' }
+        }
+    }
+
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val wallpaperZoneHeight = maxHeight * 0.68f
+
+        // Subtle top gradient scrim so clock & icons stay legible over bright wallpapers
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(210.dp)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            Color.Black.copy(alpha = 0.55f),
+                            Color.Black.copy(alpha = 0.25f),
+                            Color.Transparent
+                        )
+                    )
+                )
+        )
+
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(bottom = 24.dp)
+        ) {
+            // 1. TOP ~70% WALLPAPER BREATHING ZONE
+            item(key = "wallpaper_zone") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(wallpaperZoneHeight)
+                        .statusBarsPadding()
+                        .padding(horizontal = 20.dp, vertical = 16.dp),
+                    verticalArrangement = Arrangement.SpaceBetween
+                ) {
+                    // Ambient Clock + Frost & Theme trigger button
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = timeText,
+                                style = MaterialTheme.typography.displayLarge,
+                                color = palette.wallpaperOverlayText
+                            )
+                            Text(
+                                text = dateText,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = palette.wallpaperOverlayText.copy(alpha = 0.92f)
+                            )
+                        }
+
+                        // Frost & Theme button
+                        GlassSurface(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clickable(onClick = onOpenSettings),
+                            shape = CircleShape,
+                            baseTint = palette.cardBaseTint,
+                            opacity = 0.72f
+                        ) {
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Tune,
+                                    contentDescription = "Adjust frost opacity and theme",
+                                    tint = palette.primaryTextOnCard,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    // Bottom swipe hint pills & page dots
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        SwipeHintPill(
+                            label = "Widgets",
+                            leadingChevron = true,
+                            onClick = onOpenWidgets
+                        )
+
+                        // Page indicator dots
+                        GlassSurface(
+                            shape = CircleShape,
+                            baseTint = palette.cardBaseTint,
+                            opacity = 0.60f
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                repeat(3) { idx ->
+                                    Box(
+                                        modifier = Modifier
+                                            .height(6.dp)
+                                            .width(if (idx == currentPage) 16.dp else 6.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                if (idx == currentPage) palette.accent
+                                                else palette.secondaryTextOnCard.copy(alpha = 0.45f)
+                                            )
+                                    )
+                                }
+                            }
+                        }
+
+                        SwipeHintPill(
+                            label = "Notes",
+                            leadingChevron = false,
+                            onClick = onOpenNotes
+                        )
+                    }
+                }
+            }
+
+            // 2. BOTTOM ~30% FROSTED GLASS SHEET TOP CAP + FAVORITES HEADER
+            item(key = "sheet_header") {
+                GlassSheetTopCap(
+                    hasFavorites = uiState.favoriteApps.isNotEmpty(),
+                    frostOpacity = frostOpacity
+                )
+            }
+
+            // 3. FAVORITE APPS ROWS
+            itemsIndexed(
+                items = uiState.favoriteApps,
+                key = { _, app -> "fav_${app.packageName}" }
+            ) { _, app ->
+                val notifications = uiState.notificationsByPackage[app.packageName].orEmpty()
+                GlassSheetBodySlice(frostOpacity = frostOpacity) {
+                    AppListRow(
+                        app = app,
+                        showIcon = uiState.settings.showFavoritesIcons,
+                        alignment = uiState.settings.appAlignment,
+                        notifications = notifications,
+                        onClick = { onLaunchApp(app) },
+                        onLongClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onLongPressApp(app)
+                        }
+                    )
+                }
+            }
+
+            // 4. ALL APPS HEADER
+            item(key = "all_apps_header") {
+                val sortLabel = if (uiState.settings.sortOrder == AppSortOrder.ALPHABETICAL_ASC) "A–Z" else "Z–A"
+                GlassSheetBodySlice(frostOpacity = frostOpacity) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 8.dp, end = 8.dp, top = 14.dp, bottom = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "ALL APPS · $sortLabel",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.secondaryTextOnSheet
+                        )
+                        if (uiState.favoriteApps.isEmpty()) {
+                            Text(
+                                text = "Hold app for options",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.secondaryTextOnSheet.copy(alpha = 0.8f)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 5. ALPHABETICAL ALL APPS LIST
+            itemsIndexed(
+                items = uiState.visibleApps,
+                key = { _, app -> "app_${app.packageName}_${app.activityName}" }
+            ) { _, app ->
+                val notifications = uiState.notificationsByPackage[app.packageName].orEmpty()
+                GlassSheetBodySlice(
+                    frostOpacity = frostOpacity,
+                    endPadding = 36.dp // Leave room for the slim A-Z rail
+                ) {
+                    AppListRow(
+                        app = app,
+                        showIcon = uiState.settings.showAppIconsInAllApps,
+                        alignment = uiState.settings.appAlignment,
+                        notifications = notifications,
+                        onClick = { onLaunchApp(app) },
+                        onLongClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onLongPressApp(app)
+                        }
+                    )
+                }
+            }
+
+            // Bottom rounded cap & navigation bar padding
+            item(key = "sheet_footer") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(palette.sheetBaseTint.copy(alpha = (frostOpacity + 0.08f).coerceAtMost(0.95f)))
+                        .navigationBarsPadding()
+                        .height(36.dp)
+                )
+            }
+        }
+
+        // Floating slim A-Z Alphabet Index Rail on the right when scrolled into the app list
+        val showRail by remember {
+            derivedStateOf { listState.firstVisibleItemIndex >= 1 || listState.firstVisibleItemScrollOffset > 120 }
+        }
+        if (showRail && indexLetters.isNotEmpty()) {
+            AlphabetIndexRail(
+                letters = indexLetters,
+                activeLetter = activeLetter,
+                onLetterSelected = { letter ->
+                    val targetIdx = uiState.visibleApps.indexOfFirst { app ->
+                        val ch = app.label.firstOrNull()?.uppercaseChar()?.let {
+                            if (it in 'A'..'Z') it else '#'
+                        } ?: '#'
+                        ch == letter
+                    }
+                    if (targetIdx >= 0) {
+                        scope.launch {
+                            listState.animateScrollToItem(allAppsStartIndex + targetIdx)
+                        }
+                    }
+                },
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = 6.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun SwipeHintPill(
+    label: String,
+    leadingChevron: Boolean,
+    onClick: () -> Unit
+) {
+    val palette = LocalGlassPalette.current
+    GlassSurface(
+        modifier = Modifier.clickable(onClick = onClick),
+        shape = CircleShape,
+        baseTint = palette.cardBaseTint,
+        opacity = 0.72f
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            if (leadingChevron) {
+                Icon(
+                    imageVector = Icons.Outlined.ChevronLeft,
+                    contentDescription = null,
+                    tint = palette.primaryTextOnCard,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.primaryTextOnCard
+            )
+            if (!leadingChevron) {
+                Icon(
+                    imageVector = Icons.Outlined.ChevronRight,
+                    contentDescription = null,
+                    tint = palette.primaryTextOnCard,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GlassSheetTopCap(
+    hasFavorites: Boolean,
+    frostOpacity: Float
+) {
+    val palette = LocalGlassPalette.current
+    val topShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(topShape)
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(
+                        palette.topHighlight.copy(alpha = 0.28f),
+                        palette.sheetBaseTint.copy(alpha = frostOpacity)
+                    )
+                )
+            )
+            .border(
+                width = 1.dp,
+                color = palette.borderColor,
+                shape = topShape
+            )
+            .padding(horizontal = 20.dp, vertical = 10.dp)
+    ) {
+        // Drag handle pill
+        Box(
+            modifier = Modifier
+                .align(Alignment.CenterHorizontally)
+                .width(40.dp)
+                .height(4.dp)
+                .clip(CircleShape)
+                .background(palette.primaryTextOnSheet.copy(alpha = 0.50f))
+        )
+
+        if (hasFavorites) {
+            Spacer(modifier = Modifier.height(12.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "FAVORITES",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.primaryTextOnSheet
+                )
+                Text(
+                    text = "Hold app for options",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.secondaryTextOnSheet.copy(alpha = 0.85f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GlassSheetBodySlice(
+    frostOpacity: Float,
+    endPadding: androidx.compose.ui.unit.Dp = 20.dp,
+    content: @Composable () -> Unit
+) {
+    val palette = LocalGlassPalette.current
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(palette.sheetBaseTint.copy(alpha = (frostOpacity + 0.04f).coerceAtMost(0.95f)))
+            .padding(start = 20.dp, end = endPadding)
+    ) {
+        content()
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun AppListRow(
+    app: InstalledApp,
+    showIcon: Boolean,
+    alignment: AppAlignment,
+    notifications: List<AppNotificationItem>,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
+) {
+    val palette = LocalGlassPalette.current
+
+    val horizontalArrangement = when (alignment) {
+        AppAlignment.LEFT -> Arrangement.SpaceBetween
+        AppAlignment.CENTER -> Arrangement.Center
+        AppAlignment.RIGHT -> Arrangement.End
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
+            .padding(horizontal = 8.dp, vertical = 11.dp),
+        horizontalArrangement = horizontalArrangement,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.weight(1f, fill = alignment == AppAlignment.LEFT)
+        ) {
+            if (showIcon && app.icon != null) {
+                DrawableIcon(
+                    drawable = app.icon,
+                    contentDescription = app.label,
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(RoundedCornerShape(7.dp))
+                )
+            }
+            Text(
+                text = app.label,
+                style = MaterialTheme.typography.bodyLarge,
+                color = palette.primaryTextOnSheet,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = when (alignment) {
+                    AppAlignment.LEFT -> TextAlign.Start
+                    AppAlignment.CENTER -> TextAlign.Center
+                    AppAlignment.RIGHT -> TextAlign.End
+                }
+            )
+        }
+
+        if (notifications.isNotEmpty()) {
+            Spacer(modifier = Modifier.width(8.dp))
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(palette.accent.copy(alpha = 0.88f))
+                    .border(0.75.dp, palette.borderColor, CircleShape)
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = notifications.size.toString(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.onAccent
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DrawableIcon(
+    drawable: Drawable,
+    contentDescription: String?,
+    modifier: Modifier = Modifier
+) {
+    val bitmap = remember(drawable) {
+        val width = drawable.intrinsicWidth.takeIf { it > 0 }?.coerceAtMost(96) ?: 72
+        val height = drawable.intrinsicHeight.takeIf { it > 0 }?.coerceAtMost(96) ?: 72
+        val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        drawable.setBounds(0, 0, canvas.width, canvas.height)
+        drawable.draw(canvas)
+        bmp.asImageBitmap()
+    }
+    Image(
+        bitmap = bitmap,
+        contentDescription = contentDescription,
+        modifier = modifier
+    )
+}
