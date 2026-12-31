@@ -191,6 +191,19 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             val current = uiState.value.settings.hostedAppWidgetIds.filterNot { it == widgetId }
             preferences.saveHostedWidgetIds(current)
+            val updatedSizes = uiState.value.settings.widgetSizes - "hosted_$widgetId"
+            preferences.saveWidgetSizes(updatedSizes)
+        }
+    }
+
+    fun updateWidgetSize(widgetKey: String, widthFraction: Float, heightDp: Float) {
+        viewModelScope.launch {
+            val clamped = com.glasslauncher.app.data.WidgetSizeSpec(
+                widthFraction = widthFraction.coerceIn(0.45f, 1.0f),
+                heightDp = heightDp.coerceIn(96f, 480f)
+            )
+            val updated = uiState.value.settings.widgetSizes + (widgetKey to clamped)
+            preferences.saveWidgetSizes(updated)
         }
     }
 

@@ -1,5 +1,14 @@
 package com.glasslauncher.app.ui.screens
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -23,6 +32,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material3.Checkbox
@@ -42,6 +52,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
@@ -50,6 +63,12 @@ import com.glasslauncher.app.data.TaskItem
 import com.glasslauncher.app.ui.theme.GlassSurface
 import com.glasslauncher.app.ui.theme.LocalFrostOpacity
 import com.glasslauncher.app.ui.theme.LocalGlassPalette
+
+private enum class NotesTasksFocus {
+    NONE,
+    TASKS,
+    NOTES
+}
 
 @Composable
 fun NotesTasksPanel(
@@ -66,11 +85,63 @@ fun NotesTasksPanel(
 ) {
     val palette = LocalGlassPalette.current
     val frostOpacity = LocalFrostOpacity.current
+    val focusManager = LocalFocusManager.current
     val cardOpacity = (frostOpacity + 0.48f).coerceAtMost(0.90f)
 
     var newTaskText by remember { mutableStateOf("") }
     var editingNote by remember { mutableStateOf<NoteItem?>(null) }
     var isCreatingNote by remember { mutableStateOf(false) }
+    var activeFocus by remember { mutableStateOf(NotesTasksFocus.NONE) }
+
+    val isNoteDialogOpen = isCreatingNote || editingNote != null
+
+    // Back button closes note editor first, then exits Tasks/Notes focus mode
+    BackHandler(enabled = isNoteDialogOpen || activeFocus != NotesTasksFocus.NONE) {
+        if (isNoteDialogOpen) {
+            isCreatingNote = false
+            editingNote = null
+        } else {
+            focusManager.clearFocus()
+            activeFocus = NotesTasksFocus.NONE
+        }
+    }
+
+    // Smooth fade-into-background animations for whichever section is NOT active
+    val tasksAlpha by animateFloatAsState(
+        targetValue = when {
+            isNoteDialogOpen -> 0f
+            activeFocus == NotesTasksFocus.NOTES -> 0.06f
+            else -> 1f
+        },
+        animationSpec = tween(260, easing = FastOutSlowInEasing),
+        label = "tasksFocusAlpha"
+    )
+    val tasksScale by animateFloatAsState(
+        targetValue = if (activeFocus == NotesTasksFocus.NOTES || isNoteDialogOpen) 0.94f else 1f,
+        animationSpec = tween(280, easing = FastOutSlowInEasing),
+        label = "tasksFocusScale"
+    )
+
+    val notesAlpha by animateFloatAsState(
+        targetValue = when {
+            isNoteDialogOpen -> 0f
+            activeFocus == NotesTasksFocus.TASKS -> 0.06f
+            else -> 1f
+        },
+        animationSpec = tween(260, easing = FastOutSlowInEasing),
+        label = "notesFocusAlpha"
+    )
+    val notesScale by animateFloatAsState(
+        targetValue = if (activeFocus == NotesTasksFocus.TASKS || isNoteDialogOpen) 0.94f else 1f,
+        animationSpec = tween(280, easing = FastOutSlowInEasing),
+        label = "notesFocusScale"
+    )
+
+    val headerAlpha by animateFloatAsState(
+        targetValue = if (isNoteDialogOpen) 0f else 1f,
+        animationSpec = tween(220),
+        label = "notesHeaderAlpha"
+    )
 
     Box(modifier = modifier.fillMaxSize()) {
         Column(
@@ -83,37 +154,75 @@ fun NotesTasksPanel(
         ) {
             // Header
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .graphicsLayer { alpha = headerAlpha },
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                GlassSurface(
-                    modifier = Modifier.clickable(onClick = onBackToApps),
-                    shape = CircleShape,
-                    baseTint = palette.cardBaseTint,
-                    opacity = 0.78f
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                if (activeFocus != NotesTasksFocus.NONE) {
+                    GlassSurface(
+                        modifier = Modifier.clickable {
+                            focusManager.clearFocus()
+                            activeFocus = NotesTasksFocus.NONE
+                        },
+                        shape = CircleShape,
+                        baseTint = palette.accent,
+                        opacity = 0.92f,
+                        cornerRadiusHint = 18.dp
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.ChevronLeft,
-                            contentDescription = "Back to apps",
-                            tint = palette.primaryTextOnCard,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = "Apps",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.primaryTextOnCard
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Check,
+                                contentDescription = "Done",
+                                tint = palette.onAccent,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Done",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.onAccent
+                            )
+                        }
+                    }
+                } else {
+                    GlassSurface(
+                        modifier = Modifier.clickable(onClick = onBackToApps),
+                        shape = CircleShape,
+                        baseTint = palette.cardBaseTint,
+                        opacity = 0.78f,
+                        cornerRadiusHint = 18.dp
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.ChevronLeft,
+                                contentDescription = "Back to apps",
+                                tint = palette.primaryTextOnCard,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Apps",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.primaryTextOnCard
+                            )
+                        }
                     }
                 }
 
                 Text(
-                    text = "Notes & Tasks",
+                    text = when (activeFocus) {
+                        NotesTasksFocus.TASKS -> "Tasks"
+                        NotesTasksFocus.NOTES -> "Notes & Ideas"
+                        NotesTasksFocus.NONE -> "Notes & Tasks"
+                    },
                     style = MaterialTheme.typography.headlineMedium,
                     color = palette.wallpaperOverlayText
                 )
@@ -124,13 +233,23 @@ fun NotesTasksPanel(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
                 contentPadding = PaddingValues(bottom = 16.dp)
             ) {
-                // Tasks ("Today") Card
+                // TASKS ("Today") Card — clicking focuses Tasks and fades Notes into background
                 item(key = "tasks_card") {
                     GlassSurface(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .graphicsLayer {
+                                alpha = tasksAlpha
+                                scaleX = tasksScale
+                                scaleY = tasksScale
+                            }
+                            .clickable(enabled = activeFocus != NotesTasksFocus.NOTES) {
+                                activeFocus = NotesTasksFocus.TASKS
+                            },
                         shape = RoundedCornerShape(24.dp),
                         baseTint = palette.cardBaseTint,
-                        opacity = cardOpacity
+                        opacity = cardOpacity,
+                        cornerRadiusHint = 24.dp
                     ) {
                         Column(
                             modifier = Modifier
@@ -162,7 +281,11 @@ fun NotesTasksPanel(
                                 ) {
                                     Checkbox(
                                         checked = task.isCompleted,
-                                        onCheckedChange = { onToggleTask(task.id) },
+                                        enabled = activeFocus != NotesTasksFocus.NOTES,
+                                        onCheckedChange = {
+                                            activeFocus = NotesTasksFocus.TASKS
+                                            onToggleTask(task.id)
+                                        },
                                         colors = CheckboxDefaults.colors(
                                             checkedColor = palette.accent,
                                             checkmarkColor = palette.onAccent,
@@ -185,10 +308,17 @@ fun NotesTasksPanel(
                                         },
                                         modifier = Modifier
                                             .weight(1f)
-                                            .clickable { onToggleTask(task.id) }
+                                            .clickable(enabled = activeFocus != NotesTasksFocus.NOTES) {
+                                                activeFocus = NotesTasksFocus.TASKS
+                                                onToggleTask(task.id)
+                                            }
                                     )
                                     IconButton(
-                                        onClick = { onDeleteTask(task.id) },
+                                        enabled = activeFocus != NotesTasksFocus.NOTES,
+                                        onClick = {
+                                            activeFocus = NotesTasksFocus.TASKS
+                                            onDeleteTask(task.id)
+                                        },
                                         modifier = Modifier.size(32.dp)
                                     ) {
                                         Icon(
@@ -209,7 +339,11 @@ fun NotesTasksPanel(
                             ) {
                                 OutlinedTextField(
                                     value = newTaskText,
-                                    onValueChange = { newTaskText = it },
+                                    onValueChange = {
+                                        activeFocus = NotesTasksFocus.TASKS
+                                        newTaskText = it
+                                    },
+                                    enabled = activeFocus != NotesTasksFocus.NOTES,
                                     placeholder = {
                                         Text(
                                             text = "Add a task...",
@@ -234,11 +368,19 @@ fun NotesTasksPanel(
                                         focusedBorderColor = palette.accent,
                                         unfocusedBorderColor = palette.secondaryTextOnCard.copy(alpha = 0.35f)
                                     ),
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .onFocusChanged { state ->
+                                            if (state.isFocused) {
+                                                activeFocus = NotesTasksFocus.TASKS
+                                            }
+                                        }
                                 )
 
                                 IconButton(
+                                    enabled = activeFocus != NotesTasksFocus.NOTES,
                                     onClick = {
+                                        activeFocus = NotesTasksFocus.TASKS
                                         if (newTaskText.isNotBlank()) {
                                             onAddTask(newTaskText)
                                             newTaskText = ""
@@ -260,10 +402,19 @@ fun NotesTasksPanel(
                     }
                 }
 
-                // Notes / Ideas Section Header
+                // NOTES / IDEAS Section Header — clicking focuses Notes and fades Tasks into background
                 item(key = "notes_header") {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .graphicsLayer {
+                                alpha = notesAlpha
+                                scaleX = notesScale
+                                scaleY = notesScale
+                            }
+                            .clickable(enabled = activeFocus != NotesTasksFocus.TASKS) {
+                                activeFocus = NotesTasksFocus.NOTES
+                            },
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -273,10 +424,14 @@ fun NotesTasksPanel(
                             color = palette.wallpaperOverlayText.copy(alpha = 0.9f)
                         )
                         GlassSurface(
-                            modifier = Modifier.clickable { isCreatingNote = true },
+                            modifier = Modifier.clickable(enabled = activeFocus != NotesTasksFocus.TASKS) {
+                                activeFocus = NotesTasksFocus.NOTES
+                                isCreatingNote = true
+                            },
                             shape = CircleShape,
                             baseTint = palette.cardBaseTint,
-                            opacity = 0.80f
+                            opacity = 0.80f,
+                            cornerRadiusHint = 18.dp
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -307,10 +462,19 @@ fun NotesTasksPanel(
                     GlassSurface(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { editingNote = note },
+                            .graphicsLayer {
+                                alpha = notesAlpha
+                                scaleX = notesScale
+                                scaleY = notesScale
+                            }
+                            .clickable(enabled = activeFocus != NotesTasksFocus.TASKS) {
+                                activeFocus = NotesTasksFocus.NOTES
+                                editingNote = note
+                            },
                         shape = RoundedCornerShape(22.dp),
                         baseTint = palette.cardBaseTint,
-                        opacity = cardOpacity
+                        opacity = cardOpacity,
+                        cornerRadiusHint = 22.dp
                     ) {
                         Column(
                             modifier = Modifier
@@ -330,7 +494,11 @@ fun NotesTasksPanel(
                                     modifier = Modifier.weight(1f)
                                 )
                                 IconButton(
-                                    onClick = { onDeleteNote(note.id) },
+                                    enabled = activeFocus != NotesTasksFocus.TASKS,
+                                    onClick = {
+                                        activeFocus = NotesTasksFocus.NOTES
+                                        onDeleteNote(note.id)
+                                    },
                                     modifier = Modifier.size(30.dp)
                                 ) {
                                     Icon(
@@ -354,8 +522,12 @@ fun NotesTasksPanel(
             }
         }
 
-        // Note Create / Edit Frosted Dialog Overlay
-        if (isCreatingNote || editingNote != null) {
+        // Smooth animated Note Create / Edit Overlay (fades background completely away)
+        AnimatedVisibility(
+            visible = isNoteDialogOpen,
+            enter = fadeIn(tween(220)) + scaleIn(tween(260, easing = FastOutSlowInEasing), initialScale = 0.93f),
+            exit = fadeOut(tween(180)) + scaleOut(tween(180), targetScale = 0.95f)
+        ) {
             NoteEditorOverlay(
                 initialTitle = editingNote?.title.orEmpty(),
                 initialBody = editingNote?.body.orEmpty(),
@@ -394,7 +566,6 @@ private fun NoteEditorOverlay(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(palette.scrimColor)
             .clickable(onClick = onDismiss)
             .padding(20.dp),
         contentAlignment = Alignment.Center
@@ -405,7 +576,8 @@ private fun NoteEditorOverlay(
                 .clickable(enabled = false, onClick = {}),
             shape = RoundedCornerShape(28.dp),
             baseTint = palette.dialogBaseTint,
-            opacity = 0.95f
+            opacity = 0.95f,
+            cornerRadiusHint = 28.dp
         ) {
             Column(
                 modifier = Modifier

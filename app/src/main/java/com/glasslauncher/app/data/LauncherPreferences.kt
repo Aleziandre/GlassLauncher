@@ -35,6 +35,7 @@ class LauncherPreferences(private val context: Context) {
         val HIDDEN_JSON = stringPreferencesKey("hidden_json")
         val BUILTIN_WIDGETS_JSON = stringPreferencesKey("builtin_widgets_json")
         val HOSTED_WIDGETS_JSON = stringPreferencesKey("hosted_widgets_json")
+        val WIDGET_SIZES_JSON = stringPreferencesKey("widget_sizes_json")
         val TASKS_JSON = stringPreferencesKey("tasks_json")
         val NOTES_JSON = stringPreferencesKey("notes_json")
     }
@@ -50,7 +51,7 @@ class LauncherPreferences(private val context: Context) {
 
         val iconSize = prefs[Keys.ICON_SIZE]
             ?.let { runCatching { IconSizeOption.valueOf(it) }.getOrNull() }
-            ?: IconSizeOption.MEDIUM
+            ?: IconSizeOption.LARGE
 
         val alignment = prefs[Keys.APP_ALIGNMENT]
             ?.let { runCatching { AppAlignment.valueOf(it) }.getOrNull() }
@@ -80,6 +81,10 @@ class LauncherPreferences(private val context: Context) {
             ?.let { runCatching { json.decodeFromString<List<Int>>(it) }.getOrNull() }
             ?: emptyList()
 
+        val widgetSizes = prefs[Keys.WIDGET_SIZES_JSON]
+            ?.let { runCatching { json.decodeFromString<Map<String, WidgetSizeSpec>>(it) }.getOrNull() }
+            ?: emptyMap()
+
         val tasks = prefs[Keys.TASKS_JSON]
             ?.let { runCatching { json.decodeFromString<List<TaskItem>>(it) }.getOrNull() }
             ?: LauncherSettings.defaultTasks()
@@ -95,12 +100,13 @@ class LauncherPreferences(private val context: Context) {
             iconSize = iconSize,
             appAlignment = alignment,
             sortOrder = sortOrder,
-            showAppIconsInAllApps = prefs[Keys.SHOW_ALL_APP_ICONS] ?: false,
+            showAppIconsInAllApps = prefs[Keys.SHOW_ALL_APP_ICONS] ?: true,
             showFavoritesIcons = prefs[Keys.SHOW_FAV_ICONS] ?: true,
             favoritePackages = favorites,
             hiddenPackages = hidden,
             enabledBuiltInWidgets = builtInWidgets,
             hostedAppWidgetIds = hostedWidgetIds,
+            widgetSizes = widgetSizes,
             tasks = tasks,
             notes = notes
         )
@@ -148,6 +154,10 @@ class LauncherPreferences(private val context: Context) {
 
     suspend fun saveHostedWidgetIds(ids: List<Int>) {
         context.dataStore.edit { it[Keys.HOSTED_WIDGETS_JSON] = json.encodeToString(ids) }
+    }
+
+    suspend fun saveWidgetSizes(sizes: Map<String, WidgetSizeSpec>) {
+        context.dataStore.edit { it[Keys.WIDGET_SIZES_JSON] = json.encodeToString(sizes) }
     }
 
     suspend fun saveTasks(tasks: List<TaskItem>) {

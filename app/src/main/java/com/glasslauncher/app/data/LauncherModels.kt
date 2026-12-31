@@ -80,14 +80,20 @@ enum class BuiltInWidgetType(val displayName: String) {
 }
 
 @Serializable
+data class WidgetSizeSpec(
+    val widthFraction: Float = 1.0f,
+    val heightDp: Float = 180f
+)
+
+@Serializable
 data class LauncherSettings(
     val themePreset: GlassThemePreset = GlassThemePreset.LIGHT_MIST,
     val surfaceEffect: SurfaceEffect = SurfaceEffect.GLASSMORPHISM,
     val frostOpacity: Float = 0.25f,
-    val iconSize: IconSizeOption = IconSizeOption.MEDIUM,
+    val iconSize: IconSizeOption = IconSizeOption.LARGE,
     val appAlignment: AppAlignment = AppAlignment.LEFT,
     val sortOrder: AppSortOrder = AppSortOrder.ALPHABETICAL_ASC,
-    val showAppIconsInAllApps: Boolean = false,
+    val showAppIconsInAllApps: Boolean = true,
     val showFavoritesIcons: Boolean = true,
     val favoritePackages: List<String> = emptyList(),
     val hiddenPackages: Set<String> = emptySet(),
@@ -97,6 +103,7 @@ data class LauncherSettings(
         BuiltInWidgetType.BATTERY_STATUS
     ),
     val hostedAppWidgetIds: List<Int> = emptyList(),
+    val widgetSizes: Map<String, WidgetSizeSpec> = emptyMap(),
     val tasks: List<TaskItem> = defaultTasks(),
     val notes: List<NoteItem> = defaultNotes()
 ) {

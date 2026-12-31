@@ -118,11 +118,13 @@ fun LauncherRootScreen(
                     0 -> WidgetsPanel(
                         enabledBuiltInWidgets = settings.enabledBuiltInWidgets,
                         hostedAppWidgetIds = settings.hostedAppWidgetIds,
+                        widgetSizes = settings.widgetSizes,
                         appWidgetHost = appWidgetHost,
                         appWidgetManager = appWidgetManager,
                         onToggleBuiltInWidget = viewModel::toggleBuiltInWidget,
                         onPickSystemWidget = onPickSystemWidget,
                         onRemoveSystemWidget = onRemoveSystemWidget,
+                        onResizeWidget = viewModel::updateWidgetSize,
                         onBackToApps = { scope.launch { pagerState.animateScrollToPage(1) } },
                         modifier = pageModifier
                     )

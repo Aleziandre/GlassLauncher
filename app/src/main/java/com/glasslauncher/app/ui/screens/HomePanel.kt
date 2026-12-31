@@ -154,13 +154,20 @@ fun HomePanel(
         SimpleDateFormat("EEE, MMM d", Locale.getDefault()).format(currentTime)
     }
 
-    // Build A-Z index mapping for the visible apps
-    val indexLetters = remember(uiState.visibleApps) {
-        uiState.visibleApps
+    // Build ★ (Favorites) + A-Z index mapping for the visible apps
+    val indexLetters = remember(uiState.visibleApps, uiState.favoriteApps) {
+        val appLetters = uiState.visibleApps
             .mapNotNull { it.label.firstOrNull()?.uppercaseChar() }
             .map { if (it in 'A'..'Z') it else '#' }
             .distinct()
+        if (uiState.favoriteApps.isNotEmpty()) {
+            listOf('★') + appLetters
+        } else {
+            appLetters
+        }
     }
+
+    var scrubbedLetter by remember { mutableStateOf<Char?>(null) }
 
     val favCount = uiState.favoriteApps.size
     val allAppsStartIndex = remember(favCount) {
@@ -169,9 +176,13 @@ fun HomePanel(
 
     val activeLetter by remember(uiState.visibleApps, allAppsStartIndex) {
         derivedStateOf {
-            val firstIdx = (listState.firstVisibleItemIndex - allAppsStartIndex).coerceAtLeast(0)
-            uiState.visibleApps.getOrNull(firstIdx)?.label?.firstOrNull()?.uppercaseChar()
-                ?.let { if (it in 'A'..'Z') it else '#' }
+            if (listState.firstVisibleItemIndex < allAppsStartIndex && uiState.favoriteApps.isNotEmpty()) {
+                '★'
+            } else {
+                val firstIdx = (listState.firstVisibleItemIndex - allAppsStartIndex).coerceAtLeast(0)
+                uiState.visibleApps.getOrNull(firstIdx)?.label?.firstOrNull()?.uppercaseChar()
+                    ?.let { if (it in 'A'..'Z') it else '#' }
+            }
         }
     }
 
@@ -433,30 +444,53 @@ fun HomePanel(
             }
         }
 
-        // Floating slim A-Z Alphabet Index Rail on the right when scrolled into the app list
-        val showRail by remember {
-            derivedStateOf { listState.firstVisibleItemIndex >= 1 || listState.firstVisibleItemScrollOffset > 120 }
-        }
-        if (showRail && indexLetters.isNotEmpty()) {
+        // Niagara-style interactive wave Alphabet Scrubber along the right edge
+        if (indexLetters.isNotEmpty()) {
             AlphabetIndexRail(
                 letters = indexLetters,
                 activeLetter = activeLetter,
                 onLetterSelected = { letter ->
-                    val targetIdx = uiState.visibleApps.indexOfFirst { app ->
-                        val ch = app.label.firstOrNull()?.uppercaseChar()?.let {
-                            if (it in 'A'..'Z') it else '#'
-                        } ?: '#'
-                        ch == letter
-                    }
-                    if (targetIdx >= 0) {
-                        scope.launch {
-                            listState.animateScrollToItem(allAppsStartIndex + targetIdx)
+                    if (letter == '★') {
+                        scope.launch { listState.scrollToItem(0) }
+                    } else {
+                        val targetIdx = uiState.visibleApps.indexOfFirst { app ->
+                            val ch = app.label.firstOrNull()?.uppercaseChar()?.let {
+                                if (it in 'A'..'Z') it else '#'
+                            } ?: '#'
+                            ch == letter
+                        }
+                        if (targetIdx >= 0) {
+                            scope.launch {
+                                listState.scrollToItem(allAppsStartIndex + targetIdx)
+                            }
                         }
                     }
                 },
+                onScrubStateChanged = { scrubbing, letter ->
+                    scrubbedLetter = if (scrubbing) letter else null
+                },
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
-                    .padding(end = 6.dp)
+                    .padding(end = 2.dp)
+            )
+        }
+
+        // Crisp section letter header on top-left while scrubbing (like Niagara's "E" header)
+        scrubbedLetter?.let { letter ->
+            Text(
+                text = if (letter == '★') "Favorites" else letter.toString(),
+                style = MaterialTheme.typography.headlineMedium.copy(
+                    shadow = androidx.compose.ui.graphics.Shadow(
+                        color = Color.Black.copy(alpha = 0.55f),
+                        offset = Offset(0f, 2f),
+                        blurRadius = 6f
+                    )
+                ),
+                color = Color.White,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .statusBarsPadding()
+                    .padding(start = 24.dp, top = 12.dp)
             )
         }
     }

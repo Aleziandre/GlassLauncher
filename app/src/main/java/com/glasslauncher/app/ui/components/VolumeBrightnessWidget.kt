@@ -15,19 +15,17 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.VolumeOff
+import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.outlined.BrightnessHigh
 import androidx.compose.material.icons.outlined.BrightnessLow
-import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.VolumeOff
-import androidx.compose.material.icons.outlined.VolumeUp
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -42,6 +40,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -49,7 +49,6 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
-import com.glasslauncher.app.ui.theme.GlassSurface
 import com.glasslauncher.app.ui.theme.LocalGlassPalette
 import kotlin.math.PI
 import kotlin.math.atan2
@@ -57,11 +56,12 @@ import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
+/**
+ * Cardless, free-form rotary Volume Knob & Brightness control widget
+ * that floats directly over the wallpaper.
+ */
 @Composable
 fun VolumeBrightnessWidgetCard(
-    frostOpacity: Float,
-    isEditing: Boolean,
-    onRemove: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalGlassPalette.current
@@ -85,6 +85,12 @@ fun VolumeBrightnessWidgetCard(
         mutableFloatStateOf(readSystemBrightnessFraction(context))
     }
 
+    val textShadow = Shadow(
+        color = Color.Black.copy(alpha = 0.55f),
+        offset = Offset(0f, 1.5f),
+        blurRadius = 6f
+    )
+
     fun applyVolume(newFraction: Float) {
         val clamped = newFraction.coerceIn(0f, 1f)
         val oldStep = (volumeFraction * maxVolume).roundToInt()
@@ -101,14 +107,12 @@ fun VolumeBrightnessWidgetCard(
     fun applyBrightness(newFraction: Float) {
         val clamped = newFraction.coerceIn(0.05f, 1f)
         brightnessFraction = clamped
-        // Update immediate window brightness
         val activity = context as? Activity
         activity?.window?.let { win ->
             val lp = win.attributes
             lp.screenBrightness = clamped
             win.attributes = lp
         }
-        // Persist system brightness if WRITE_SETTINGS permission is granted
         if (Settings.System.canWrite(context)) {
             runCatching {
                 Settings.System.putInt(
@@ -125,156 +129,117 @@ fun VolumeBrightnessWidgetCard(
         }
     }
 
-    GlassSurface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(24.dp),
-        baseTint = palette.cardBaseTint,
-        opacity = frostOpacity,
-        cornerRadiusHint = 24.dp
+    // Free-form layout with NO card behind it
+    Row(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(horizontal = 4.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
+        // Rotary Volume Knob
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            RotaryVolumeKnob(
+                fraction = volumeFraction,
+                onFractionChange = ::applyVolume,
+                onToggleMute = {
+                    if (volumeFraction > 0.01f) applyVolume(0f) else applyVolume(0.5f)
+                }
+            )
+            Text(
+                text = "Vol ${(volumeFraction * 100).roundToInt()}%",
+                style = MaterialTheme.typography.labelSmall.copy(shadow = textShadow),
+                color = Color.White
+            )
+        }
+
+        // Brightness Slider + Quick Presets
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "Quick Controls",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = palette.primaryTextOnCard
-                )
-                if (isEditing) {
-                    IconButton(onClick = onRemove, modifier = Modifier.size(28.dp)) {
-                        Icon(
-                            imageVector = Icons.Outlined.Close,
-                            contentDescription = "Remove Quick Controls widget",
-                            tint = palette.error
-                        )
-                    }
-                } else {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = if (brightnessFraction < 0.4f) {
+                            Icons.Outlined.BrightnessLow
+                        } else {
+                            Icons.Outlined.BrightnessHigh
+                        },
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
                     Text(
-                        text = "Volume & Brightness",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.secondaryTextOnCard
+                        text = "Brightness",
+                        style = MaterialTheme.typography.labelLarge.copy(shadow = textShadow),
+                        color = Color.White
                     )
                 }
+                Text(
+                    text = "${(brightnessFraction * 100).roundToInt()}%",
+                    style = MaterialTheme.typography.labelSmall.copy(shadow = textShadow),
+                    color = Color.White.copy(alpha = 0.9f)
+                )
             }
+
+            Slider(
+                value = brightnessFraction,
+                onValueChange = ::applyBrightness,
+                valueRange = 0.05f..1f,
+                colors = SliderDefaults.colors(
+                    thumbColor = Color.White,
+                    activeTrackColor = Color.White,
+                    inactiveTrackColor = Color.White.copy(alpha = 0.32f)
+                )
+            )
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                verticalAlignment = Alignment.CenterVertically
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                // Rotary Volume Knob
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    RotaryVolumeKnob(
-                        fraction = volumeFraction,
-                        onFractionChange = ::applyVolume,
-                        onToggleMute = {
-                            if (volumeFraction > 0.01f) applyVolume(0f) else applyVolume(0.5f)
-                        }
-                    )
-                    Text(
-                        text = "Vol ${(volumeFraction * 100).roundToInt()}%",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.secondaryTextOnCard
-                    )
-                }
-
-                // Brightness Slider + Quick Presets
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                listOf("25%" to 0.25f, "60%" to 0.60f, "100%" to 1.0f).forEach { (label, level) ->
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.18f))
+                            .clickable { applyBrightness(level) }
+                            .padding(vertical = 5.dp),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = if (brightnessFraction < 0.4f) {
-                                    Icons.Outlined.BrightnessLow
-                                } else {
-                                    Icons.Outlined.BrightnessHigh
-                                },
-                                contentDescription = null,
-                                tint = palette.accent,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = "Brightness",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = palette.primaryTextOnCard
-                            )
-                        }
                         Text(
-                            text = "${(brightnessFraction * 100).roundToInt()}%",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.secondaryTextOnCard
-                        )
-                    }
-
-                    Slider(
-                        value = brightnessFraction,
-                        onValueChange = ::applyBrightness,
-                        valueRange = 0.05f..1f,
-                        colors = SliderDefaults.colors(
-                            thumbColor = palette.accent,
-                            activeTrackColor = palette.accent,
-                            inactiveTrackColor = palette.secondaryTextOnCard.copy(alpha = 0.25f)
-                        )
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        listOf("25%" to 0.25f, "60%" to 0.60f, "100%" to 1.0f).forEach { (label, level) ->
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(CircleShape)
-                                    .background(palette.accent.copy(alpha = 0.14f))
-                                    .clickable { applyBrightness(level) }
-                                    .padding(vertical = 5.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = palette.primaryTextOnCard
-                                )
-                            }
-                        }
-                    }
-
-                    if (!Settings.System.canWrite(context)) {
-                        Text(
-                            text = "Tap to allow system-wide brightness",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.accent,
-                            modifier = Modifier.clickable {
-                                val intent = Intent(
-                                    Settings.ACTION_MANAGE_WRITE_SETTINGS,
-                                    Uri.parse("package:${context.packageName}")
-                                ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-                                context.startActivity(intent)
-                            }
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall.copy(shadow = textShadow),
+                            color = Color.White
                         )
                     }
                 }
+            }
+
+            if (!Settings.System.canWrite(context)) {
+                Text(
+                    text = "Tap to allow system-wide brightness",
+                    style = MaterialTheme.typography.labelSmall.copy(shadow = textShadow),
+                    color = palette.accent,
+                    modifier = Modifier.clickable {
+                        val intent = Intent(
+                            Settings.ACTION_MANAGE_WRITE_SETTINGS,
+                            Uri.parse("package:${context.packageName}")
+                        ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                        context.startActivity(intent)
+                    }
+                )
             }
         }
     }
@@ -287,15 +252,13 @@ private fun RotaryVolumeKnob(
     onToggleMute: () -> Unit
 ) {
     val palette = LocalGlassPalette.current
-    val knobSize = 92.dp
+    val knobSize = 90.dp
 
     fun offsetToFraction(pos: Offset, center: Offset): Float {
         val dx = pos.x - center.x
         val dy = pos.y - center.y
-        // Angle in degrees where 0 is 3 o'clock, clockwise positive
         var angle = (atan2(dy.toDouble(), dx.toDouble()) * 180.0 / PI).toFloat()
         if (angle < 0f) angle += 360f
-        // Map 135°..405° (270° sweep) to 0..1
         val normalized = if (angle < 90f) angle + 360f else angle
         return ((normalized - 135f) / 270f).coerceIn(0f, 1f)
     }
@@ -327,14 +290,14 @@ private fun RotaryVolumeKnob(
         contentAlignment = Alignment.Center
     ) {
         Canvas(modifier = Modifier.size(knobSize)) {
-            val strokeWidth = 8.dp.toPx()
+            val strokeWidth = 7.dp.toPx()
             val inset = strokeWidth / 2f + 4.dp.toPx()
             val arcSize = Size(size.width - inset * 2, size.height - inset * 2)
             val topLeft = Offset(inset, inset)
 
             // Track arc (270° sweep)
             drawArc(
-                color = palette.secondaryTextOnCard.copy(alpha = 0.22f),
+                color = Color.White.copy(alpha = 0.28f),
                 startAngle = 135f,
                 sweepAngle = 270f,
                 useCenter = false,
@@ -345,7 +308,7 @@ private fun RotaryVolumeKnob(
 
             // Active volume arc
             drawArc(
-                color = palette.accent,
+                color = Color.White,
                 startAngle = 135f,
                 sweepAngle = 270f * fraction.coerceIn(0f, 1f),
                 useCenter = false,
@@ -354,15 +317,15 @@ private fun RotaryVolumeKnob(
                 style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
             )
 
-            // Inner tactile dial face
-            val innerRadius = size.minDimension * 0.30f
+            // Translucent dial core
+            val innerRadius = size.minDimension * 0.29f
             drawCircle(
-                color = palette.dialogBaseTint.copy(alpha = 0.92f),
+                color = Color.Black.copy(alpha = 0.28f),
                 radius = innerRadius,
                 center = center
             )
 
-            // Knob indicator dot on the dial edge
+            // Dial indicator dot
             val angleRad = Math.toRadians((135f + 270f * fraction.coerceIn(0f, 1f)).toDouble())
             val dotRadius = size.minDimension * 0.21f
             val dotCenter = Offset(
@@ -377,9 +340,13 @@ private fun RotaryVolumeKnob(
         }
 
         Icon(
-            imageVector = if (fraction <= 0.01f) Icons.Outlined.VolumeOff else Icons.Outlined.VolumeUp,
+            imageVector = if (fraction <= 0.01f) {
+                Icons.AutoMirrored.Outlined.VolumeOff
+            } else {
+                Icons.AutoMirrored.Outlined.VolumeUp
+            },
             contentDescription = "Toggle mute",
-            tint = palette.primaryTextOnCard,
+            tint = Color.White,
             modifier = Modifier.size(20.dp)
         )
     }
