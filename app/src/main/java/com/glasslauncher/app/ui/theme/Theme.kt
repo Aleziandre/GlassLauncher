@@ -120,6 +120,7 @@ fun GlassThemePreset.toPalette(): GlassPalette = when (this) {
 
 val LocalGlassPalette = staticCompositionLocalOf { LightMistPalette }
 val LocalFrostOpacity = staticCompositionLocalOf { 0.25f }
+val LocalSurfaceEffect = staticCompositionLocalOf { com.glasslauncher.app.data.SurfaceEffect.GLASSMORPHISM }
 
 private val GlassTypography = Typography(
     displayLarge = TextStyle(
@@ -173,6 +174,7 @@ private val GlassTypography = Typography(
 fun GlassLauncherTheme(
     preset: GlassThemePreset,
     frostOpacity: Float,
+    surfaceEffect: com.glasslauncher.app.data.SurfaceEffect = com.glasslauncher.app.data.SurfaceEffect.GLASSMORPHISM,
     content: @Composable () -> Unit
 ) {
     val palette = preset.toPalette()
@@ -202,7 +204,8 @@ fun GlassLauncherTheme(
 
     CompositionLocalProvider(
         LocalGlassPalette provides palette,
-        LocalFrostOpacity provides frostOpacity
+        LocalFrostOpacity provides frostOpacity,
+        LocalSurfaceEffect provides surfaceEffect
     ) {
         MaterialTheme(
             colorScheme = colorScheme,

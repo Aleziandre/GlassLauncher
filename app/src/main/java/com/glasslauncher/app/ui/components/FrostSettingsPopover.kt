@@ -62,6 +62,8 @@ fun FrostSettingsPopover(
     onDismiss: () -> Unit,
     onOpacityChange: (Float) -> Unit,
     onThemeChange: (GlassThemePreset) -> Unit,
+    onSurfaceEffectChange: (com.glasslauncher.app.data.SurfaceEffect) -> Unit,
+    onIconSizeChange: (com.glasslauncher.app.data.IconSizeOption) -> Unit,
     onAlignmentChange: (AppAlignment) -> Unit,
     onSortOrderChange: (AppSortOrder) -> Unit,
     onShowAllAppIconsChange: (Boolean) -> Unit,
@@ -73,10 +75,9 @@ fun FrostSettingsPopover(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(palette.scrimColor.copy(alpha = 0.45f))
             .clickable(onClick = onDismiss)
-            .padding(horizontal = 20.dp, vertical = 72.dp),
-        contentAlignment = Alignment.TopCenter
+            .padding(horizontal = 20.dp, vertical = 56.dp),
+        contentAlignment = Alignment.Center
     ) {
         GlassSurface(
             modifier = Modifier
@@ -84,7 +85,8 @@ fun FrostSettingsPopover(
                 .clickable(enabled = false, onClick = {}),
             shape = RoundedCornerShape(28.dp),
             baseTint = palette.dialogBaseTint,
-            opacity = 0.94f
+            opacity = 0.94f,
+            cornerRadiusHint = 28.dp
         ) {
             Column(
                 modifier = Modifier
@@ -137,7 +139,7 @@ fun FrostSettingsPopover(
                     Slider(
                         value = settings.frostOpacity,
                         onValueChange = onOpacityChange,
-                        valueRange = 0.15f..0.90f,
+                        valueRange = 0.10f..0.95f,
                         colors = SliderDefaults.colors(
                             thumbColor = palette.accent,
                             activeTrackColor = palette.accent,
@@ -146,10 +148,31 @@ fun FrostSettingsPopover(
                     )
                 }
 
+                // Surface Effect (Glass, Liquid Glass, Neumorphic, Full Frost, Pure Clear)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Surface Effect",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.secondaryTextOnCard
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        com.glasslauncher.app.data.SurfaceEffect.entries.forEach { effect ->
+                            ChoicePill(
+                                label = effect.displayName,
+                                selected = settings.surfaceEffect == effect,
+                                onClick = { onSurfaceEffectChange(effect) }
+                            )
+                        }
+                    }
+                }
+
                 // Theme Presets
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Theme",
+                        text = "Color Theme",
                         style = MaterialTheme.typography.labelSmall,
                         color = palette.secondaryTextOnCard
                     )
@@ -162,6 +185,28 @@ fun FrostSettingsPopover(
                                 label = preset.displayName,
                                 selected = settings.themePreset == preset,
                                 onClick = { onThemeChange(preset) }
+                            )
+                        }
+                    }
+                }
+
+                // Icon Size Selector
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Icon Size",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.secondaryTextOnCard
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        com.glasslauncher.app.data.IconSizeOption.entries.forEach { sizeOption ->
+                            ChoicePill(
+                                label = sizeOption.displayName,
+                                selected = settings.iconSize == sizeOption,
+                                onClick = { onIconSizeChange(sizeOption) },
+                                modifier = Modifier.weight(1f)
                             )
                         }
                     }

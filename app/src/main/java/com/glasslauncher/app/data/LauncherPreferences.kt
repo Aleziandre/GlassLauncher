@@ -24,7 +24,9 @@ class LauncherPreferences(private val context: Context) {
 
     private object Keys {
         val THEME_PRESET = stringPreferencesKey("theme_preset")
+        val SURFACE_EFFECT = stringPreferencesKey("surface_effect")
         val FROST_OPACITY = floatPreferencesKey("frost_opacity")
+        val ICON_SIZE = stringPreferencesKey("icon_size")
         val APP_ALIGNMENT = stringPreferencesKey("app_alignment")
         val SORT_ORDER = stringPreferencesKey("sort_order")
         val SHOW_ALL_APP_ICONS = booleanPreferencesKey("show_all_app_icons")
@@ -41,6 +43,14 @@ class LauncherPreferences(private val context: Context) {
         val themePreset = prefs[Keys.THEME_PRESET]
             ?.let { runCatching { GlassThemePreset.valueOf(it) }.getOrNull() }
             ?: GlassThemePreset.LIGHT_MIST
+
+        val surfaceEffect = prefs[Keys.SURFACE_EFFECT]
+            ?.let { runCatching { SurfaceEffect.valueOf(it) }.getOrNull() }
+            ?: SurfaceEffect.GLASSMORPHISM
+
+        val iconSize = prefs[Keys.ICON_SIZE]
+            ?.let { runCatching { IconSizeOption.valueOf(it) }.getOrNull() }
+            ?: IconSizeOption.MEDIUM
 
         val alignment = prefs[Keys.APP_ALIGNMENT]
             ?.let { runCatching { AppAlignment.valueOf(it) }.getOrNull() }
@@ -60,7 +70,11 @@ class LauncherPreferences(private val context: Context) {
 
         val builtInWidgets = prefs[Keys.BUILTIN_WIDGETS_JSON]
             ?.let { runCatching { json.decodeFromString<List<BuiltInWidgetType>>(it) }.getOrNull() }
-            ?: listOf(BuiltInWidgetType.CLOCK_SUMMARY, BuiltInWidgetType.BATTERY_STATUS)
+            ?: listOf(
+                BuiltInWidgetType.VOLUME_BRIGHTNESS,
+                BuiltInWidgetType.CLOCK_SUMMARY,
+                BuiltInWidgetType.BATTERY_STATUS
+            )
 
         val hostedWidgetIds = prefs[Keys.HOSTED_WIDGETS_JSON]
             ?.let { runCatching { json.decodeFromString<List<Int>>(it) }.getOrNull() }
@@ -76,7 +90,9 @@ class LauncherPreferences(private val context: Context) {
 
         LauncherSettings(
             themePreset = themePreset,
-            frostOpacity = (prefs[Keys.FROST_OPACITY] ?: 0.25f).coerceIn(0.15f, 0.90f),
+            surfaceEffect = surfaceEffect,
+            frostOpacity = (prefs[Keys.FROST_OPACITY] ?: 0.25f).coerceIn(0.10f, 0.95f),
+            iconSize = iconSize,
             appAlignment = alignment,
             sortOrder = sortOrder,
             showAppIconsInAllApps = prefs[Keys.SHOW_ALL_APP_ICONS] ?: false,
@@ -94,8 +110,16 @@ class LauncherPreferences(private val context: Context) {
         context.dataStore.edit { it[Keys.THEME_PRESET] = preset.name }
     }
 
+    suspend fun setSurfaceEffect(effect: SurfaceEffect) {
+        context.dataStore.edit { it[Keys.SURFACE_EFFECT] = effect.name }
+    }
+
     suspend fun setFrostOpacity(opacity: Float) {
-        context.dataStore.edit { it[Keys.FROST_OPACITY] = opacity.coerceIn(0.15f, 0.90f) }
+        context.dataStore.edit { it[Keys.FROST_OPACITY] = opacity.coerceIn(0.10f, 0.95f) }
+    }
+
+    suspend fun setIconSize(size: IconSizeOption) {
+        context.dataStore.edit { it[Keys.ICON_SIZE] = size.name }
     }
 
     suspend fun setAppAlignment(alignment: AppAlignment) {

@@ -3,6 +3,7 @@ package com.glasslauncher.app.ui.screens
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.Drawable
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -32,6 +33,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -40,6 +42,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -47,22 +50,30 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import com.glasslauncher.app.data.AppAlignment
 import com.glasslauncher.app.data.AppNotificationItem
 import com.glasslauncher.app.data.AppSortOrder
 import com.glasslauncher.app.data.InstalledApp
+import com.glasslauncher.app.data.SurfaceEffect
 import com.glasslauncher.app.ui.components.AlphabetIndexRail
 import com.glasslauncher.app.ui.theme.GlassSurface
 import com.glasslauncher.app.ui.theme.LocalFrostOpacity
 import com.glasslauncher.app.ui.theme.LocalGlassPalette
+import com.glasslauncher.app.ui.theme.LocalSurfaceEffect
 import com.glasslauncher.app.viewmodel.LauncherUiState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -78,15 +89,55 @@ fun HomePanel(
     onOpenWidgets: () -> Unit,
     onOpenNotes: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenSearch: () -> Unit,
     onLaunchApp: (InstalledApp) -> Unit,
     onLongPressApp: (InstalledApp) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalGlassPalette.current
     val frostOpacity = LocalFrostOpacity.current
+    val surfaceEffect = LocalSurfaceEffect.current
     val haptic = LocalHapticFeedback.current
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
+
+    val animatedIconSize by animateDpAsState(
+        targetValue = uiState.settings.iconSize.sizeDp.dp,
+        label = "homeIconSize"
+    )
+
+    // Swipe-down-from-top gesture detector to bring down Search Bar
+    var pullDownDistance by remember { mutableFloatStateOf(0f) }
+    val swipeDownSearchConnection = remember(listState) {
+        object : NestedScrollConnection {
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset {
+                if (source == NestedScrollSource.UserInput &&
+                    listState.firstVisibleItemIndex == 0 &&
+                    listState.firstVisibleItemScrollOffset == 0 &&
+                    available.y > 0f
+                ) {
+                    pullDownDistance += available.y
+                    if (pullDownDistance > 110f) {
+                        pullDownDistance = 0f
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onOpenSearch()
+                    }
+                } else if (available.y < 0f) {
+                    pullDownDistance = 0f
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                pullDownDistance = 0f
+                return Velocity.Zero
+            }
+        }
+    }
 
     // Live clock & date updated every 15 seconds
     var currentTime by remember { mutableStateOf(Date()) }
@@ -111,13 +162,8 @@ fun HomePanel(
             .distinct()
     }
 
-    // Header item count before the visible apps items in LazyColumn
     val favCount = uiState.favoriteApps.size
     val allAppsStartIndex = remember(favCount) {
-        // item 0 = wallpaper zone
-        // item 1 = sheet top handle + favorites header
-        // items 2..(2 + favCount - 1) = favorite rows (if any)
-        // next item = all apps header
         2 + favCount + 1
     }
 
@@ -129,7 +175,19 @@ fun HomePanel(
         }
     }
 
-    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+    val effectiveSheetAlpha = when (surfaceEffect) {
+        SurfaceEffect.PURE_CLEAR -> 0.05f
+        SurfaceEffect.FULL_FROST -> (frostOpacity + 0.44f).coerceIn(0.68f, 0.96f)
+        SurfaceEffect.NEUMORPHISM -> (frostOpacity + 0.52f).coerceIn(0.75f, 0.95f)
+        SurfaceEffect.LIQUID_GLASS -> (frostOpacity * 0.85f).coerceIn(0.20f, 0.82f)
+        SurfaceEffect.GLASSMORPHISM -> frostOpacity
+    }
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxSize()
+            .nestedScroll(swipeDownSearchConnection)
+    ) {
         val wallpaperZoneHeight = maxHeight * 0.68f
 
         // Subtle top gradient scrim so clock & icons stay legible over bright wallpapers
@@ -163,7 +221,7 @@ fun HomePanel(
                         .padding(horizontal = 20.dp, vertical = 16.dp),
                     verticalArrangement = Arrangement.SpaceBetween
                 ) {
-                    // Ambient Clock + Frost & Theme trigger button
+                    // Ambient Clock + Search & Frost Settings triggers
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -182,25 +240,49 @@ fun HomePanel(
                             )
                         }
 
-                        // Frost & Theme button
-                        GlassSurface(
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clickable(onClick = onOpenSettings),
-                            shape = CircleShape,
-                            baseTint = palette.cardBaseTint,
-                            opacity = 0.72f
-                        ) {
-                            Box(
-                                modifier = Modifier.fillMaxSize(),
-                                contentAlignment = Alignment.Center
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            GlassSurface(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clickable(onClick = onOpenSearch),
+                                shape = CircleShape,
+                                baseTint = palette.cardBaseTint,
+                                opacity = 0.72f,
+                                cornerRadiusHint = 22.dp
                             ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Tune,
-                                    contentDescription = "Adjust frost opacity and theme",
-                                    tint = palette.primaryTextOnCard,
-                                    modifier = Modifier.size(20.dp)
-                                )
+                                Box(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Search,
+                                        contentDescription = "Search apps",
+                                        tint = palette.primaryTextOnCard,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+
+                            GlassSurface(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clickable(onClick = onOpenSettings),
+                                shape = CircleShape,
+                                baseTint = palette.cardBaseTint,
+                                opacity = 0.72f,
+                                cornerRadiusHint = 22.dp
+                            ) {
+                                Box(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Tune,
+                                        contentDescription = "Adjust frost opacity and theme",
+                                        tint = palette.primaryTextOnCard,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -217,11 +299,11 @@ fun HomePanel(
                             onClick = onOpenWidgets
                         )
 
-                        // Page indicator dots
                         GlassSurface(
                             shape = CircleShape,
                             baseTint = palette.cardBaseTint,
-                            opacity = 0.60f
+                            opacity = 0.60f,
+                            cornerRadiusHint = 16.dp
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -256,7 +338,8 @@ fun HomePanel(
             item(key = "sheet_header") {
                 GlassSheetTopCap(
                     hasFavorites = uiState.favoriteApps.isNotEmpty(),
-                    frostOpacity = frostOpacity
+                    effectiveAlpha = effectiveSheetAlpha,
+                    surfaceEffect = surfaceEffect
                 )
             }
 
@@ -266,10 +349,11 @@ fun HomePanel(
                 key = { _, app -> "fav_${app.packageName}" }
             ) { _, app ->
                 val notifications = uiState.notificationsByPackage[app.packageName].orEmpty()
-                GlassSheetBodySlice(frostOpacity = frostOpacity) {
+                GlassSheetBodySlice(effectiveAlpha = effectiveSheetAlpha) {
                     AppListRow(
                         app = app,
                         showIcon = uiState.settings.showFavoritesIcons,
+                        iconSize = animatedIconSize,
                         alignment = uiState.settings.appAlignment,
                         notifications = notifications,
                         onClick = { onLaunchApp(app) },
@@ -284,7 +368,7 @@ fun HomePanel(
             // 4. ALL APPS HEADER
             item(key = "all_apps_header") {
                 val sortLabel = if (uiState.settings.sortOrder == AppSortOrder.ALPHABETICAL_ASC) "A–Z" else "Z–A"
-                GlassSheetBodySlice(frostOpacity = frostOpacity) {
+                GlassSheetBodySlice(effectiveAlpha = effectiveSheetAlpha) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -299,7 +383,7 @@ fun HomePanel(
                         )
                         if (uiState.favoriteApps.isEmpty()) {
                             Text(
-                                text = "Hold app for options",
+                                text = "Swipe down to search · Hold app",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = palette.secondaryTextOnSheet.copy(alpha = 0.8f)
                             )
@@ -315,12 +399,13 @@ fun HomePanel(
             ) { _, app ->
                 val notifications = uiState.notificationsByPackage[app.packageName].orEmpty()
                 GlassSheetBodySlice(
-                    frostOpacity = frostOpacity,
-                    endPadding = 36.dp // Leave room for the slim A-Z rail
+                    effectiveAlpha = effectiveSheetAlpha,
+                    endPadding = 36.dp
                 ) {
                     AppListRow(
                         app = app,
                         showIcon = uiState.settings.showAppIconsInAllApps,
+                        iconSize = animatedIconSize,
                         alignment = uiState.settings.appAlignment,
                         notifications = notifications,
                         onClick = { onLaunchApp(app) },
@@ -332,12 +417,16 @@ fun HomePanel(
                 }
             }
 
-            // Bottom rounded cap & navigation bar padding
+            // Bottom cap & navigation bar padding
             item(key = "sheet_footer") {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(palette.sheetBaseTint.copy(alpha = (frostOpacity + 0.08f).coerceAtMost(0.95f)))
+                        .background(
+                            palette.sheetBaseTint.copy(
+                                alpha = (effectiveSheetAlpha + 0.04f).coerceAtMost(0.96f)
+                            )
+                        )
                         .navigationBarsPadding()
                         .height(36.dp)
                 )
@@ -384,7 +473,8 @@ private fun SwipeHintPill(
         modifier = Modifier.clickable(onClick = onClick),
         shape = CircleShape,
         baseTint = palette.cardBaseTint,
-        opacity = 0.72f
+        opacity = 0.72f,
+        cornerRadiusHint = 18.dp
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -419,10 +509,23 @@ private fun SwipeHintPill(
 @Composable
 private fun GlassSheetTopCap(
     hasFavorites: Boolean,
-    frostOpacity: Float
+    effectiveAlpha: Float,
+    surfaceEffect: SurfaceEffect
 ) {
     val palette = LocalGlassPalette.current
     val topShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+
+    val borderBrush = if (surfaceEffect == SurfaceEffect.LIQUID_GLASS) {
+        Brush.linearGradient(
+            listOf(
+                Color.White.copy(alpha = 0.85f),
+                Color(0xFF9EB8FF).copy(alpha = 0.70f),
+                Color.White.copy(alpha = 0.75f)
+            )
+        )
+    } else {
+        Brush.linearGradient(listOf(palette.borderColor, palette.borderColor))
+    }
 
     Column(
         modifier = Modifier
@@ -431,19 +534,22 @@ private fun GlassSheetTopCap(
             .background(
                 Brush.verticalGradient(
                     colors = listOf(
-                        palette.topHighlight.copy(alpha = 0.28f),
-                        palette.sheetBaseTint.copy(alpha = frostOpacity)
+                        if (surfaceEffect == SurfaceEffect.LIQUID_GLASS) {
+                            Color.White.copy(alpha = 0.34f)
+                        } else {
+                            palette.topHighlight.copy(alpha = if (surfaceEffect == SurfaceEffect.PURE_CLEAR) 0.10f else 0.28f)
+                        },
+                        palette.sheetBaseTint.copy(alpha = effectiveAlpha)
                     )
                 )
             )
             .border(
-                width = 1.dp,
-                color = palette.borderColor,
+                width = if (surfaceEffect == SurfaceEffect.LIQUID_GLASS) 1.5.dp else 1.dp,
+                brush = borderBrush,
                 shape = topShape
             )
             .padding(horizontal = 20.dp, vertical = 10.dp)
     ) {
-        // Drag handle pill
         Box(
             modifier = Modifier
                 .align(Alignment.CenterHorizontally)
@@ -479,15 +585,19 @@ private fun GlassSheetTopCap(
 
 @Composable
 private fun GlassSheetBodySlice(
-    frostOpacity: Float,
-    endPadding: androidx.compose.ui.unit.Dp = 20.dp,
+    effectiveAlpha: Float,
+    endPadding: Dp = 20.dp,
     content: @Composable () -> Unit
 ) {
     val palette = LocalGlassPalette.current
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .background(palette.sheetBaseTint.copy(alpha = (frostOpacity + 0.04f).coerceAtMost(0.95f)))
+            .background(
+                palette.sheetBaseTint.copy(
+                    alpha = (effectiveAlpha + 0.03f).coerceAtMost(0.96f)
+                )
+            )
             .padding(start = 20.dp, end = endPadding)
     ) {
         content()
@@ -499,6 +609,7 @@ private fun GlassSheetBodySlice(
 private fun AppListRow(
     app: InstalledApp,
     showIcon: Boolean,
+    iconSize: Dp,
     alignment: AppAlignment,
     notifications: List<AppNotificationItem>,
     onClick: () -> Unit,
@@ -520,7 +631,7 @@ private fun AppListRow(
                 onClick = onClick,
                 onLongClick = onLongClick
             )
-            .padding(horizontal = 8.dp, vertical = 11.dp),
+            .padding(horizontal = 8.dp, vertical = 10.dp),
         horizontalArrangement = horizontalArrangement,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -534,8 +645,8 @@ private fun AppListRow(
                     drawable = app.icon,
                     contentDescription = app.label,
                     modifier = Modifier
-                        .size(26.dp)
-                        .clip(RoundedCornerShape(7.dp))
+                        .size(iconSize)
+                        .clip(RoundedCornerShape((iconSize.value * 0.26f).dp))
                 )
             }
             Text(
@@ -579,8 +690,8 @@ private fun DrawableIcon(
     modifier: Modifier = Modifier
 ) {
     val bitmap = remember(drawable) {
-        val width = drawable.intrinsicWidth.takeIf { it > 0 }?.coerceAtMost(96) ?: 72
-        val height = drawable.intrinsicHeight.takeIf { it > 0 }?.coerceAtMost(96) ?: 72
+        val width = drawable.intrinsicWidth.takeIf { it > 0 }?.coerceAtMost(128) ?: 96
+        val height = drawable.intrinsicHeight.takeIf { it > 0 }?.coerceAtMost(128) ?: 96
         val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bmp)
         drawable.setBounds(0, 0, canvas.width, canvas.height)

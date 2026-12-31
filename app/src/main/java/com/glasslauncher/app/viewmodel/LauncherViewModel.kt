@@ -110,8 +110,16 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch { preferences.setThemePreset(preset) }
     }
 
+    fun setSurfaceEffect(effect: com.glasslauncher.app.data.SurfaceEffect) {
+        viewModelScope.launch { preferences.setSurfaceEffect(effect) }
+    }
+
     fun setFrostOpacity(opacity: Float) {
         viewModelScope.launch { preferences.setFrostOpacity(opacity) }
+    }
+
+    fun setIconSize(size: com.glasslauncher.app.data.IconSizeOption) {
+        viewModelScope.launch { preferences.setIconSize(size) }
     }
 
     fun setAppAlignment(alignment: AppAlignment) {

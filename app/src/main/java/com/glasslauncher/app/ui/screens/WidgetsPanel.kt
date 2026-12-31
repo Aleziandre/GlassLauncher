@@ -60,6 +60,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun WidgetsPanel(
     enabledBuiltInWidgets: List<BuiltInWidgetType>,
@@ -170,22 +171,22 @@ fun WidgetsPanel(
                         color = palette.primaryTextOnCard
                     )
 
-                    Row(
+                    androidx.compose.foundation.layout.FlowRow(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         BuiltInWidgetType.entries.forEach { widgetType ->
                             val enabled = widgetType in enabledBuiltInWidgets
                             Box(
                                 modifier = Modifier
-                                    .weight(1f)
                                     .clip(RoundedCornerShape(14.dp))
                                     .background(
                                         if (enabled) palette.accent
                                         else palette.secondaryTextOnCard.copy(alpha = 0.14f)
                                     )
                                     .clickable { onToggleBuiltInWidget(widgetType) }
-                                    .padding(horizontal = 8.dp, vertical = 9.dp),
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
@@ -237,6 +238,11 @@ fun WidgetsPanel(
                 key = { "builtin_${it.name}" }
             ) { widgetType ->
                 when (widgetType) {
+                    BuiltInWidgetType.VOLUME_BRIGHTNESS -> com.glasslauncher.app.ui.components.VolumeBrightnessWidgetCard(
+                        frostOpacity = (frostOpacity + 0.45f).coerceAtMost(0.88f),
+                        isEditing = isEditing,
+                        onRemove = { onToggleBuiltInWidget(widgetType) }
+                    )
                     BuiltInWidgetType.CLOCK_SUMMARY -> ClockSummaryWidgetCard(
                         frostOpacity = (frostOpacity + 0.45f).coerceAtMost(0.88f),
                         isEditing = isEditing,

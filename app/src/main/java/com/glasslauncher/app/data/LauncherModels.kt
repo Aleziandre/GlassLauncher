@@ -27,6 +27,23 @@ enum class GlassThemePreset(val displayName: String) {
 }
 
 @Serializable
+enum class SurfaceEffect(val displayName: String) {
+    GLASSMORPHISM("Glass"),
+    LIQUID_GLASS("Liquid Glass"),
+    NEUMORPHISM("Neumorphic"),
+    FULL_FROST("Full Frost"),
+    PURE_CLEAR("Pure Clear")
+}
+
+@Serializable
+enum class IconSizeOption(val displayName: String, val sizeDp: Int) {
+    SMALL("Small", 22),
+    MEDIUM("Medium", 28),
+    LARGE("Large", 36),
+    XL("XL", 44)
+}
+
+@Serializable
 enum class AppAlignment(val displayName: String) {
     LEFT("Left"),
     CENTER("Center"),
@@ -56,6 +73,7 @@ data class NoteItem(
 
 @Serializable
 enum class BuiltInWidgetType(val displayName: String) {
+    VOLUME_BRIGHTNESS("Volume & Brightness"),
     CLOCK_SUMMARY("Clock & Date"),
     BATTERY_STATUS("Device Status"),
     QUICK_FOCUS("Focus Counter")
@@ -64,7 +82,9 @@ enum class BuiltInWidgetType(val displayName: String) {
 @Serializable
 data class LauncherSettings(
     val themePreset: GlassThemePreset = GlassThemePreset.LIGHT_MIST,
+    val surfaceEffect: SurfaceEffect = SurfaceEffect.GLASSMORPHISM,
     val frostOpacity: Float = 0.25f,
+    val iconSize: IconSizeOption = IconSizeOption.MEDIUM,
     val appAlignment: AppAlignment = AppAlignment.LEFT,
     val sortOrder: AppSortOrder = AppSortOrder.ALPHABETICAL_ASC,
     val showAppIconsInAllApps: Boolean = false,
@@ -72,6 +92,7 @@ data class LauncherSettings(
     val favoritePackages: List<String> = emptyList(),
     val hiddenPackages: Set<String> = emptySet(),
     val enabledBuiltInWidgets: List<BuiltInWidgetType> = listOf(
+        BuiltInWidgetType.VOLUME_BRIGHTNESS,
         BuiltInWidgetType.CLOCK_SUMMARY,
         BuiltInWidgetType.BATTERY_STATUS
     ),

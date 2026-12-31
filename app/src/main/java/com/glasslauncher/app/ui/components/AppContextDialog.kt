@@ -73,7 +73,6 @@ fun AppContextDialog(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(palette.scrimColor)
             .clickable(onClick = onDismiss)
             .padding(horizontal = 20.dp, vertical = 28.dp),
         contentAlignment = Alignment.BottomCenter
