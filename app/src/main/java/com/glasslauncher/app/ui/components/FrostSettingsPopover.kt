@@ -18,6 +18,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.CreateNewFolder
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.FileDownload
+import androidx.compose.material.icons.outlined.FileUpload
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.Visibility
@@ -25,6 +29,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
@@ -46,11 +51,15 @@ import com.glasslauncher.app.data.AppAlignment
 import com.glasslauncher.app.data.AppSortOrder
 import com.glasslauncher.app.data.ClockStyle
 import com.glasslauncher.app.data.FontStyleOption
+import com.glasslauncher.app.data.HapticStrength
 import com.glasslauncher.app.data.IconSizeOption
 import com.glasslauncher.app.data.IconStyleOption
 import com.glasslauncher.app.data.InstalledApp
 import com.glasslauncher.app.data.LauncherSettings
+import com.glasslauncher.app.data.QuickActionType
+import com.glasslauncher.app.data.RowDensityOption
 import com.glasslauncher.app.data.SurfaceEffect
+import com.glasslauncher.app.data.SwipeDownAction
 import com.glasslauncher.app.data.UpdateCheckResult
 import com.glasslauncher.app.data.UpdateChecker
 import com.glasslauncher.app.ui.theme.GlassSurface
@@ -59,9 +68,13 @@ import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 /**
- * Detailed Customization Studio panel for fine-tuning Clock design/size/alignment,
- * Fonts, Icon style & size, Surface Effects, Frost Opacity, Wallpaper vs Theme Backdrop,
- * Hidden Apps, and in-app Updates.
+ * Full Customize Studio with dedicated sections for:
+ * - Theme Gallery & Backdrop / Surface Effects
+ * - One-Handed Ergonomics (Thumb-Zone Rail Height/Position, Left-Handed Mode, Gestures, Bottom-Anchored Favorites)
+ * - Accessibility (Label Scale, Row Density, Smart Contrast Protection, Reduced Motion, Haptic Strength)
+ * - Custom Clock, Fonts, Icons
+ * - Smart Features (Inline Notifications, Auto-Launch Search, Calendar Next-Up, Now Playing, Folders)
+ * - Backup & Restore (JSON Export/Import) and In-App Updates
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -69,31 +82,27 @@ fun FrostSettingsPopover(
     settings: LauncherSettings,
     hiddenApps: List<InstalledApp>,
     hasNotificationAccess: Boolean,
+    hasCalendarPermission: Boolean,
+    backupStatusMessage: String?,
     onDismiss: () -> Unit,
     onOpenThemeGallery: () -> Unit,
-    onUseThemeBackdropChange: (Boolean) -> Unit,
-    onOpacityChange: (Float) -> Unit,
-    onSurfaceEffectChange: (SurfaceEffect) -> Unit,
-    onClockStyleChange: (ClockStyle) -> Unit,
-    onClockScaleChange: (Float) -> Unit,
-    onClockAlignmentChange: (AppAlignment) -> Unit,
-    onShowBatteryInClockChange: (Boolean) -> Unit,
-    onTopSpaceFractionChange: (Float) -> Unit,
-    onFontStyleChange: (FontStyleOption) -> Unit,
-    onIconStyleChange: (IconStyleOption) -> Unit,
-    onIconSizeChange: (IconSizeOption) -> Unit,
-    onAlignmentChange: (AppAlignment) -> Unit,
-    onSortOrderChange: (AppSortOrder) -> Unit,
+    onUpdateSettings: ((LauncherSettings) -> LauncherSettings) -> Unit,
+    onCreateFolder: (String) -> Unit,
+    onDeleteFolder: (String) -> Unit,
     onUnhideApp: (String) -> Unit,
-    onOpenNotificationSettings: () -> Unit
+    onOpenNotificationSettings: () -> Unit,
+    onRequestCalendarPermission: () -> Unit,
+    onExportBackup: () -> Unit,
+    onImportBackup: () -> Unit
 ) {
     val palette = LocalGlassPalette.current
+    var newFolderName by remember { mutableStateOf("") }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .clickable(onClick = onDismiss)
-            .padding(horizontal = 18.dp, vertical = 48.dp),
+            .padding(horizontal = 16.dp, vertical = 42.dp),
         contentAlignment = Alignment.Center
     ) {
         GlassSurface(
@@ -110,8 +119,9 @@ fun FrostSettingsPopover(
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
                     .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
+                // Header
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -136,7 +146,7 @@ fun FrostSettingsPopover(
                     }
                 }
 
-                // Quick jump to Full-Screen Theme Gallery Carousel
+                // Theme Gallery Button
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -157,7 +167,7 @@ fun FrostSettingsPopover(
                             color = palette.primaryTextOnCard
                         )
                         Text(
-                            text = "Current: ${settings.themePreset.displayName}",
+                            text = "Active: ${settings.themePreset.displayName}",
                             style = MaterialTheme.typography.labelSmall,
                             color = palette.secondaryTextOnCard
                         )
@@ -170,7 +180,146 @@ fun FrostSettingsPopover(
                     )
                 }
 
-                // CLOCK DESIGN & SIZE
+                // ==========================================
+                // 1. ONE-HANDED ERGONOMICS & GESTURES
+                // ==========================================
+                GroupHeader("ONE-HANDED ERGONOMICS")
+
+                SliderRow(
+                    label = "Alphabet Slider Height (Thumb Reach)",
+                    valueText = "${(settings.alphabetRailHeightFraction * 100).roundToInt()}%",
+                    value = settings.alphabetRailHeightFraction,
+                    range = 0.34f..0.78f,
+                    onValueChange = { v -> onUpdateSettings { it.copy(alphabetRailHeightFraction = v) } }
+                )
+
+                SliderRow(
+                    label = "Alphabet Slider Bottom Offset",
+                    valueText = "${settings.alphabetRailBottomOffsetDp}dp",
+                    value = settings.alphabetRailBottomOffsetDp.toFloat(),
+                    range = 8f..120f,
+                    onValueChange = { v -> onUpdateSettings { it.copy(alphabetRailBottomOffsetDp = v.roundToInt()) } }
+                )
+
+                ToggleRow(
+                    label = "Left-handed mode (flip slider to left edge)",
+                    checked = settings.leftHandedMode,
+                    onCheckedChange = { v -> onUpdateSettings { it.copy(leftHandedMode = v) } }
+                )
+
+                ToggleRow(
+                    label = "Bottom-anchor favorites (thumb zone)",
+                    checked = settings.bottomAnchorFavorites,
+                    onCheckedChange = { v -> onUpdateSettings { it.copy(bottomAnchorFavorites = v) } }
+                )
+
+                SectionLabel("Bottom-Corner Quick Button")
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    QuickActionType.entries.forEach { action ->
+                        ChoicePill(
+                            label = action.displayName,
+                            selected = settings.bottomQuickAction == action,
+                            onClick = { onUpdateSettings { it.copy(bottomQuickAction = action) } }
+                        )
+                    }
+                }
+
+                SectionLabel("Swipe Down Gesture")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    SwipeDownAction.entries.forEach { action ->
+                        ChoicePill(
+                            label = action.displayName,
+                            selected = settings.swipeDownAction == action,
+                            onClick = { onUpdateSettings { it.copy(swipeDownAction = action) } },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                SectionLabel("Double-Tap Empty Space")
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    QuickActionType.entries.forEach { action ->
+                        ChoicePill(
+                            label = action.displayName,
+                            selected = settings.doubleTapAction == action,
+                            onClick = { onUpdateSettings { it.copy(doubleTapAction = action) } }
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = palette.secondaryTextOnCard.copy(alpha = 0.2f))
+
+                // ==========================================
+                // 2. ACCESSIBILITY (VISUAL, MOTOR & MOTION)
+                // ==========================================
+                GroupHeader("ACCESSIBILITY")
+
+                SliderRow(
+                    label = "App Label Text Size",
+                    valueText = "${(settings.labelScale * 100).roundToInt()}%",
+                    value = settings.labelScale,
+                    range = 0.85f..1.40f,
+                    onValueChange = { v -> onUpdateSettings { it.copy(labelScale = v) } }
+                )
+
+                SectionLabel("Row Touch Target Density")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    RowDensityOption.entries.forEach { density ->
+                        ChoicePill(
+                            label = density.displayName,
+                            selected = settings.rowDensity == density,
+                            onClick = { onUpdateSettings { it.copy(rowDensity = density) } },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                ToggleRow(
+                    label = "Smart contrast protection (shadow & scrim)",
+                    checked = settings.contrastProtection,
+                    onCheckedChange = { v -> onUpdateSettings { it.copy(contrastProtection = v) } }
+                )
+
+                ToggleRow(
+                    label = "Reduced motion (disable wave & zoom animations)",
+                    checked = settings.reducedMotion,
+                    onCheckedChange = { v -> onUpdateSettings { it.copy(reducedMotion = v) } }
+                )
+
+                SectionLabel("Haptic / Vibration Feedback")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    HapticStrength.entries.forEach { strength ->
+                        ChoicePill(
+                            label = strength.displayName,
+                            selected = settings.hapticStrength == strength,
+                            onClick = { onUpdateSettings { it.copy(hapticStrength = strength) } },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = palette.secondaryTextOnCard.copy(alpha = 0.2f))
+
+                // ==========================================
+                // 3. CLOCK, FONTS & ICONS
+                // ==========================================
+                GroupHeader("CLOCK, FONTS & ICONS")
+
                 SectionLabel("Clock Design")
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -180,7 +329,7 @@ fun FrostSettingsPopover(
                         ChoicePill(
                             label = style.displayName,
                             selected = settings.clockStyle == style,
-                            onClick = { onClockStyleChange(style) }
+                            onClick = { onUpdateSettings { it.copy(clockStyle = style) } }
                         )
                     }
                 }
@@ -190,7 +339,7 @@ fun FrostSettingsPopover(
                     valueText = "${(settings.clockScale * 100).roundToInt()}%",
                     value = settings.clockScale,
                     range = 0.70f..1.45f,
-                    onValueChange = onClockScaleChange
+                    onValueChange = { v -> onUpdateSettings { it.copy(clockScale = v) } }
                 )
 
                 SectionLabel("Clock Alignment")
@@ -202,7 +351,7 @@ fun FrostSettingsPopover(
                         ChoicePill(
                             label = align.displayName,
                             selected = settings.clockAlignment == align,
-                            onClick = { onClockAlignmentChange(align) },
+                            onClick = { onUpdateSettings { it.copy(clockAlignment = align) } },
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -211,12 +360,9 @@ fun FrostSettingsPopover(
                 ToggleRow(
                     label = "Show battery % in clock",
                     checked = settings.showBatteryInClock,
-                    onCheckedChange = onShowBatteryInClockChange
+                    onCheckedChange = { v -> onUpdateSettings { it.copy(showBatteryInClock = v) } }
                 )
 
-                HorizontalDivider(color = palette.secondaryTextOnCard.copy(alpha = 0.2f))
-
-                // FONT FAMILY
                 SectionLabel("Font Style")
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -226,14 +372,11 @@ fun FrostSettingsPopover(
                         ChoicePill(
                             label = font.displayName,
                             selected = settings.fontStyle == font,
-                            onClick = { onFontStyleChange(font) }
+                            onClick = { onUpdateSettings { it.copy(fontStyle = font) } }
                         )
                     }
                 }
 
-                HorizontalDivider(color = palette.secondaryTextOnCard.copy(alpha = 0.2f))
-
-                // ICON STYLE & SIZE
                 SectionLabel("Icon Style")
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -243,7 +386,7 @@ fun FrostSettingsPopover(
                         ChoicePill(
                             label = style.displayName,
                             selected = settings.iconStyle == style,
-                            onClick = { onIconStyleChange(style) }
+                            onClick = { onUpdateSettings { it.copy(iconStyle = style) } }
                         )
                     }
                 }
@@ -257,19 +400,16 @@ fun FrostSettingsPopover(
                         ChoicePill(
                             label = sizeOption.displayName,
                             selected = settings.iconSize == sizeOption,
-                            onClick = { onIconSizeChange(sizeOption) },
+                            onClick = { onUpdateSettings { it.copy(iconSize = sizeOption) } },
                             modifier = Modifier.weight(1f)
                         )
                     }
                 }
 
-                HorizontalDivider(color = palette.secondaryTextOnCard.copy(alpha = 0.2f))
-
-                // SURFACE EFFECTS, BACKDROP & OPACITY
                 ToggleRow(
                     label = "Use theme art backdrop (off = system wallpaper)",
                     checked = settings.useThemeBackdrop,
-                    onCheckedChange = onUseThemeBackdropChange
+                    onCheckedChange = { v -> onUpdateSettings { it.copy(useThemeBackdrop = v) } }
                 )
 
                 SectionLabel("Surface Effect")
@@ -281,7 +421,7 @@ fun FrostSettingsPopover(
                         ChoicePill(
                             label = effect.displayName,
                             selected = settings.surfaceEffect == effect,
-                            onClick = { onSurfaceEffectChange(effect) }
+                            onClick = { onUpdateSettings { it.copy(surfaceEffect = effect) } }
                         )
                     }
                 }
@@ -291,7 +431,7 @@ fun FrostSettingsPopover(
                     valueText = "${(settings.frostOpacity * 100).roundToInt()}%",
                     value = settings.frostOpacity,
                     range = 0.10f..0.95f,
-                    onValueChange = onOpacityChange
+                    onValueChange = { v -> onUpdateSettings { it.copy(frostOpacity = v) } }
                 )
 
                 SliderRow(
@@ -299,13 +439,10 @@ fun FrostSettingsPopover(
                     valueText = "${(settings.topSpaceFraction * 100).roundToInt()}%",
                     value = settings.topSpaceFraction,
                     range = 0.18f..0.70f,
-                    onValueChange = onTopSpaceFractionChange
+                    onValueChange = { v -> onUpdateSettings { it.copy(topSpaceFraction = v) } }
                 )
 
-                HorizontalDivider(color = palette.secondaryTextOnCard.copy(alpha = 0.2f))
-
-                // APP LIST ALIGNMENT & SORT
-                SectionLabel("App List Alignment")
+                SectionLabel("App List Alignment & Sort")
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -314,13 +451,11 @@ fun FrostSettingsPopover(
                         ChoicePill(
                             label = align.displayName,
                             selected = settings.appAlignment == align,
-                            onClick = { onAlignmentChange(align) },
+                            onClick = { onUpdateSettings { it.copy(appAlignment = align) } },
                             modifier = Modifier.weight(1f)
                         )
                     }
                 }
-
-                SectionLabel("Sort Order")
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -329,14 +464,47 @@ fun FrostSettingsPopover(
                         ChoicePill(
                             label = order.displayName,
                             selected = settings.sortOrder == order,
-                            onClick = { onSortOrderChange(order) },
+                            onClick = { onUpdateSettings { it.copy(sortOrder = order) } },
                             modifier = Modifier.weight(1f)
                         )
                     }
                 }
 
+                HorizontalDivider(color = palette.secondaryTextOnCard.copy(alpha = 0.2f))
+
+                // ==========================================
+                // 4. SMART PRODUCTIVITY & FOLDERS
+                // ==========================================
+                GroupHeader("SMART PRODUCTIVITY")
+
+                ToggleRow(
+                    label = "Inline notification previews (swipe right to clear)",
+                    checked = settings.showInlineNotifications,
+                    onCheckedChange = { v -> onUpdateSettings { it.copy(showInlineNotifications = v) } }
+                )
+
+                ToggleRow(
+                    label = "Auto-launch when Search narrows to 1 app",
+                    checked = settings.autoLaunchSingleSearchResult,
+                    onCheckedChange = { v -> onUpdateSettings { it.copy(autoLaunchSingleSearchResult = v) } }
+                )
+
+                ToggleRow(
+                    label = "Show Now Playing bar on Home",
+                    checked = settings.showMediaOnHome,
+                    onCheckedChange = { v -> onUpdateSettings { it.copy(showMediaOnHome = v) } }
+                )
+
+                ToggleRow(
+                    label = "Show next calendar event under clock",
+                    checked = settings.showNextCalendarEvent,
+                    onCheckedChange = { v ->
+                        onUpdateSettings { it.copy(showNextCalendarEvent = v) }
+                        if (v && !hasCalendarPermission) onRequestCalendarPermission()
+                    }
+                )
+
                 if (!hasNotificationAccess) {
-                    HorizontalDivider(color = palette.secondaryTextOnCard.copy(alpha = 0.2f))
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -349,16 +517,79 @@ fun FrostSettingsPopover(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Notification Previews",
+                                text = "Enable Notification & Media Access",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = palette.primaryTextOnCard
                             )
                             Text(
-                                text = "Tap to allow unread badges & long-press alerts",
+                                text = "Required for inline notification previews & Now Playing",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = palette.secondaryTextOnCard
                             )
                         }
+                    }
+                }
+
+                // Minimal Folders Manager
+                SectionLabel("App Folders (${settings.folders.size})")
+                settings.folders.forEach { folder ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.secondaryTextOnCard.copy(alpha = 0.08f))
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${folder.name} (${folder.packageNames.size} apps)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = palette.primaryTextOnCard
+                        )
+                        IconButton(
+                            onClick = { onDeleteFolder(folder.id) },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.DeleteOutline,
+                                contentDescription = "Delete folder ${folder.name}",
+                                tint = palette.error,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = newFolderName,
+                        onValueChange = { newFolderName = it },
+                        placeholder = { Text("Create folder (e.g. Work)...") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(
+                        onClick = {
+                            if (newFolderName.isNotBlank()) {
+                                onCreateFolder(newFolderName)
+                                newFolderName = ""
+                            }
+                        },
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(palette.accent)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.CreateNewFolder,
+                            contentDescription = "Create folder",
+                            tint = palette.onAccent
+                        )
                     }
                 }
 
@@ -393,10 +624,85 @@ fun FrostSettingsPopover(
                 }
 
                 HorizontalDivider(color = palette.secondaryTextOnCard.copy(alpha = 0.2f))
+
+                // ==========================================
+                // 5. BACKUP & RESTORE + UPDATES
+                // ==========================================
+                GroupHeader("BACKUP & UPDATES")
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(palette.accent.copy(alpha = 0.14f))
+                            .clickable(onClick = onExportBackup)
+                            .padding(horizontal = 12.dp, vertical = 11.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.FileUpload,
+                            contentDescription = null,
+                            tint = palette.accent,
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Text(
+                            text = " Export JSON",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = palette.primaryTextOnCard
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(palette.accent.copy(alpha = 0.14f))
+                            .clickable(onClick = onImportBackup)
+                            .padding(horizontal = 12.dp, vertical = 11.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.FileDownload,
+                            contentDescription = null,
+                            tint = palette.accent,
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Text(
+                            text = " Import JSON",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = palette.primaryTextOnCard
+                        )
+                    }
+                }
+
+                if (!backupStatusMessage.isNullOrBlank()) {
+                    Text(
+                        text = backupStatusMessage,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.accent
+                    )
+                }
+
                 UpdateSection()
             }
         }
     }
+}
+
+@Composable
+private fun GroupHeader(text: String) {
+    val palette = LocalGlassPalette.current
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelLarge,
+        color = palette.accent
+    )
 }
 
 @Composable
@@ -557,13 +863,14 @@ private fun ChoicePill(
                 else palette.secondaryTextOnCard.copy(alpha = 0.14f)
             )
             .clickable(onClick = onClick)
-            .padding(horizontal = 13.dp, vertical = 9.dp),
+            .padding(horizontal = 12.dp, vertical = 9.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.labelLarge,
-            color = if (selected) palette.onAccent else palette.primaryTextOnCard
+            style = MaterialTheme.typography.labelSmall,
+            color = if (selected) palette.onAccent else palette.primaryTextOnCard,
+            maxLines = 1
         )
     }
 }

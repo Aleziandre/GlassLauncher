@@ -12,20 +12,29 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.DriveFileRenameOutline
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,6 +47,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.glasslauncher.app.data.AppFolder
 import com.glasslauncher.app.data.AppNotificationItem
 import com.glasslauncher.app.data.InstalledApp
 import com.glasslauncher.app.ui.theme.GlassSurface
@@ -47,11 +57,16 @@ import com.glasslauncher.app.ui.theme.LocalGlassPalette
 fun AppContextDialog(
     app: InstalledApp,
     isFavorite: Boolean,
+    folders: List<AppFolder>,
     notifications: List<AppNotificationItem>,
     hasNotificationAccess: Boolean,
     onDismiss: () -> Unit,
     onOpenApp: () -> Unit,
     onToggleFavorite: () -> Unit,
+    onRenameApp: (String) -> Unit,
+    onToggleInFolder: (folderId: String) -> Unit,
+    onCreateFolderWithApp: (folderName: String) -> Unit,
+    onDismissNotifications: () -> Unit,
     onHideApp: () -> Unit,
     onOpenAppInfo: () -> Unit,
     onUninstall: () -> Unit,
@@ -59,6 +74,10 @@ fun AppContextDialog(
 ) {
     val palette = LocalGlassPalette.current
     var showNotificationsExpanded by remember { mutableStateOf(false) }
+    var showRenameEditor by remember { mutableStateOf(false) }
+    var renameText by remember(app.packageName) { mutableStateOf(app.label) }
+    var showFolderPicker by remember { mutableStateOf(false) }
+    var newFolderName by remember { mutableStateOf("") }
 
     val notificationSummary = when {
         !hasNotificationAccess -> "Enable notification access to preview alerts"
@@ -83,13 +102,15 @@ fun AppContextDialog(
                 .clickable(enabled = false, onClick = {}),
             shape = RoundedCornerShape(28.dp),
             baseTint = palette.dialogBaseTint,
-            opacity = 0.92f
+            opacity = 0.94f,
+            cornerRadiusHint = 28.dp
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -132,6 +153,7 @@ fun AppContextDialog(
 
                 HorizontalDivider(color = palette.secondaryTextOnCard.copy(alpha = 0.2f))
 
+                // Expanded Notifications Preview
                 if (showNotificationsExpanded && notifications.isNotEmpty()) {
                     Column(
                         modifier = Modifier
@@ -166,11 +188,130 @@ fun AppContextDialog(
                     }
                 }
 
+                // Inline Rename App Editor
+                if (showRenameEditor) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(palette.accent.copy(alpha = 0.09f))
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = renameText,
+                            onValueChange = { renameText = it },
+                            label = { Text("Custom app name") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            TextButton(onClick = {
+                                onRenameApp("")
+                                showRenameEditor = false
+                                onDismiss()
+                            }) {
+                                Text("Reset", color = palette.secondaryTextOnCard)
+                            }
+                            TextButton(onClick = {
+                                onRenameApp(renameText)
+                                showRenameEditor = false
+                                onDismiss()
+                            }) {
+                                Text("Save", color = palette.accent)
+                            }
+                        }
+                    }
+                }
+
+                // Inline Add-to-Folder Picker
+                if (showFolderPicker) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(palette.accent.copy(alpha = 0.09f))
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Assign to Folder",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = palette.primaryTextOnCard
+                        )
+                        folders.forEach { folder ->
+                            val isInFolder = app.packageName in folder.packageNames
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { onToggleInFolder(folder.id) }
+                                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = folder.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = palette.primaryTextOnCard
+                                )
+                                if (isInFolder) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Check,
+                                        contentDescription = "In folder",
+                                        tint = palette.accent,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = newFolderName,
+                                onValueChange = { newFolderName = it },
+                                placeholder = { Text("New folder name...") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(
+                                onClick = {
+                                    if (newFolderName.isNotBlank()) {
+                                        onCreateFolderWithApp(newFolderName)
+                                        newFolderName = ""
+                                        showFolderPicker = false
+                                        onDismiss()
+                                    }
+                                },
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.accent)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.CreateNewFolder,
+                                    contentDescription = "Create folder",
+                                    tint = palette.onAccent,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
                 ContextMenuRow(
                     icon = Icons.Outlined.Notifications,
                     label = when {
                         !hasNotificationAccess -> "Enable Notification Access"
-                        notifications.isEmpty() -> "Open App Notifications"
+                        notifications.isEmpty() -> "Open App"
                         showNotificationsExpanded -> "Hide Notifications"
                         else -> "View Notifications (${notifications.size})"
                     },
@@ -191,6 +332,19 @@ fun AppContextDialog(
                     }
                 )
 
+                if (notifications.isNotEmpty()) {
+                    ContextMenuRow(
+                        icon = Icons.Outlined.NotificationsOff,
+                        label = "Dismiss Notifications",
+                        iconTint = palette.secondaryTextOnCard,
+                        textColor = palette.primaryTextOnCard,
+                        onClick = {
+                            onDismissNotifications()
+                            onDismiss()
+                        }
+                    )
+                }
+
                 ContextMenuRow(
                     icon = Icons.Outlined.PushPin,
                     label = if (isFavorite) "Unpin from Favorites" else "Pin to Favorites",
@@ -200,6 +354,22 @@ fun AppContextDialog(
                         onToggleFavorite()
                         onDismiss()
                     }
+                )
+
+                ContextMenuRow(
+                    icon = Icons.Outlined.Folder,
+                    label = if (showFolderPicker) "Close Folder Picker" else "Add to Folder",
+                    iconTint = palette.secondaryTextOnCard,
+                    textColor = palette.primaryTextOnCard,
+                    onClick = { showFolderPicker = !showFolderPicker }
+                )
+
+                ContextMenuRow(
+                    icon = Icons.Outlined.DriveFileRenameOutline,
+                    label = if (showRenameEditor) "Cancel Rename" else "Rename App",
+                    iconTint = palette.secondaryTextOnCard,
+                    textColor = palette.primaryTextOnCard,
+                    onClick = { showRenameEditor = !showRenameEditor }
                 )
 
                 ContextMenuRow(
@@ -256,7 +426,7 @@ private fun ContextMenuRow(
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 12.dp),
+            .padding(horizontal = 10.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {

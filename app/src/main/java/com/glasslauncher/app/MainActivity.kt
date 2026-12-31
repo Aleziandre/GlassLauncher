@@ -1,5 +1,6 @@
 package com.glasslauncher.app
 
+import android.Manifest
 import android.app.Activity
 import android.appwidget.AppWidgetHost
 import android.appwidget.AppWidgetManager
@@ -15,8 +16,15 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.lifecycleScope
 import com.glasslauncher.app.ui.screens.LauncherRootScreen
 import com.glasslauncher.app.viewmodel.LauncherViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
 
@@ -25,10 +33,59 @@ class MainActivity : ComponentActivity() {
     private lateinit var appWidgetManager: AppWidgetManager
     private lateinit var appWidgetHost: AppWidgetHost
     private var pendingWidgetId: Int = AppWidgetManager.INVALID_APPWIDGET_ID
+    private var backupStatusMessage by mutableStateOf<String?>(null)
 
     private val packageChangeReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             viewModel.refreshApps()
+        }
+    }
+
+    private val calendarPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) {
+        viewModel.refreshCalendarEvent()
+    }
+
+    private val exportBackupLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri == null) return@registerForActivityResult
+        lifecycleScope.launch {
+            val result = runCatching {
+                val json = viewModel.exportBackupJson()
+                withContext(Dispatchers.IO) {
+                    contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(json.toByteArray(Charsets.UTF_8))
+                    } ?: error("Could not open output file")
+                }
+            }
+            backupStatusMessage = if (result.isSuccess) {
+                "Backup exported successfully."
+            } else {
+                "Export failed: ${result.exceptionOrNull()?.localizedMessage}"
+            }
+        }
+    }
+
+    private val importBackupLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@registerForActivityResult
+        lifecycleScope.launch {
+            val result = runCatching {
+                val raw = withContext(Dispatchers.IO) {
+                    contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
+                        it.readText()
+                    } ?: error("Could not read selected file")
+                }
+                viewModel.importBackupJson(raw).getOrThrow()
+            }
+            backupStatusMessage = if (result.isSuccess) {
+                "Backup restored successfully."
+            } else {
+                "Restore failed: ${result.exceptionOrNull()?.localizedMessage}"
+            }
         }
     }
 
@@ -77,7 +134,6 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        // Enable real wallpaper blur behind the window on Android 12+ when supported
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
         }
@@ -104,8 +160,20 @@ class MainActivity : ComponentActivity() {
                 viewModel = viewModel,
                 appWidgetHost = appWidgetHost,
                 appWidgetManager = appWidgetManager,
+                backupStatusMessage = backupStatusMessage,
                 onPickSystemWidget = ::launchWidgetPicker,
-                onRemoveSystemWidget = ::removeHostedWidget
+                onRemoveSystemWidget = ::removeHostedWidget,
+                onRequestCalendarPermission = {
+                    calendarPermissionLauncher.launch(Manifest.permission.READ_CALENDAR)
+                },
+                onExportBackup = {
+                    backupStatusMessage = null
+                    exportBackupLauncher.launch("glasslauncher-backup.json")
+                },
+                onImportBackup = {
+                    backupStatusMessage = null
+                    importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                }
             )
         }
     }
@@ -117,7 +185,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        viewModel.refreshNotificationAccess()
+        viewModel.refreshPermissionsAndLiveInfo()
         viewModel.refreshApps()
     }
 

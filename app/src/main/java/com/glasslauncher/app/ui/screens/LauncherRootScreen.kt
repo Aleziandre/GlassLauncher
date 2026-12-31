@@ -41,16 +41,21 @@ fun LauncherRootScreen(
     viewModel: LauncherViewModel,
     appWidgetHost: AppWidgetHost,
     appWidgetManager: AppWidgetManager,
+    backupStatusMessage: String?,
     onPickSystemWidget: () -> Unit,
-    onRemoveSystemWidget: (Int) -> Unit
+    onRemoveSystemWidget: (Int) -> Unit,
+    onRequestCalendarPermission: () -> Unit,
+    onExportBackup: () -> Unit,
+    onImportBackup: () -> Unit
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val settings = uiState.settings
+    val reducedMotion = settings.reducedMotion
 
     // 3-pane horizontal swipe layout:
-    // Page 0: Movable 4-Column Widgets Grid (swipe left-to-right from Home)
+    // Page 0: Movable 4-Column Widgets Grid
     // Page 1: Minimal Monochrome Home (default)
-    // Page 2: Notes & Tasks with focus fade-away (swipe right-to-left from Home)
+    // Page 2: Notes & Tasks with focus fade-away
     val pagerState = rememberPagerState(initialPage = 1, pageCount = { 3 })
     val scope = rememberCoroutineScope()
 
@@ -64,16 +69,17 @@ fun LauncherRootScreen(
     }
 
     val isOverlayOpen = showThemeStudio || showCustomizeStudio || showSearchOverlay || selectedContextApp != null
+    val fadeDur = if (reducedMotion) 60 else 250
 
-    // Smoothly fade away the entire launcher foreground when Settings, Search, Theme Studio, or App Options opens
+    // Smoothly fade away the background when an overlay opens (respects Reduced Motion)
     val backgroundAlpha by animateFloatAsState(
         targetValue = if (isOverlayOpen) 0f else 1f,
-        animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = fadeDur, easing = FastOutSlowInEasing),
         label = "backgroundFadeAlpha"
     )
     val backgroundScale by animateFloatAsState(
-        targetValue = if (isOverlayOpen) 0.94f else 1f,
-        animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
+        targetValue = if (isOverlayOpen && !reducedMotion) 0.94f else 1f,
+        animationSpec = tween(durationMillis = fadeDur, easing = FastOutSlowInEasing),
         label = "backgroundFadeScale"
     )
 
@@ -94,14 +100,12 @@ fun LauncherRootScreen(
         fontStyle = settings.fontStyle
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            // Signature Theme Art Backdrop (or transparent for live Android wallpaper)
             ThemeBackdrop(
                 preset = settings.themePreset,
                 useThemeBackdrop = settings.useThemeBackdrop,
                 modifier = Modifier.fillMaxSize()
             )
 
-            // Main 3-Pane Launcher Pager (fades smoothly away when an overlay is open)
             HorizontalPager(
                 state = pagerState,
                 modifier = Modifier
@@ -117,22 +121,32 @@ fun LauncherRootScreen(
                 val pageOffset = (
                     (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
                     ).absoluteValue.coerceIn(0f, 1f)
-                val pageModifier = Modifier.graphicsLayer {
-                    val scale = 1f - (pageOffset * 0.04f)
-                    scaleX = scale
-                    scaleY = scale
-                    alpha = 1f - (pageOffset * 0.35f)
+                val pageModifier = if (reducedMotion) {
+                    Modifier
+                } else {
+                    Modifier.graphicsLayer {
+                        val scale = 1f - (pageOffset * 0.04f)
+                        scaleX = scale
+                        scaleY = scale
+                        alpha = 1f - (pageOffset * 0.35f)
+                    }
                 }
 
                 when (page) {
                     0 -> WidgetsPanel(
                         settings = settings,
+                        mediaPlayback = uiState.mediaPlayback,
+                        hasNotificationAccess = uiState.hasNotificationAccess,
                         appWidgetHost = appWidgetHost,
                         appWidgetManager = appWidgetManager,
                         onToggleBuiltInWidget = viewModel::toggleBuiltInWidget,
                         onPickSystemWidget = onPickSystemWidget,
                         onRemoveSystemWidget = onRemoveSystemWidget,
                         onMoveOrResizeWidget = viewModel::updateWidgetPlacement,
+                        onMediaPrev = viewModel::mediaSkipPrevious,
+                        onMediaTogglePlayPause = viewModel::mediaTogglePlayPause,
+                        onMediaNext = viewModel::mediaSkipNext,
+                        onOpenNotificationAccess = viewModel::openNotificationSettings,
                         onBackToApps = { scope.launch { pagerState.animateScrollToPage(1) } },
                         modifier = pageModifier
                     )
@@ -142,6 +156,12 @@ fun LauncherRootScreen(
                         onOpenThemeGallery = { showThemeStudio = true },
                         onOpenCustomize = { showCustomizeStudio = true },
                         onOpenSearch = { showSearchOverlay = true },
+                        onRequestCalendarPermission = onRequestCalendarPermission,
+                        onOpenNotificationAccess = viewModel::openNotificationSettings,
+                        onMediaPrev = viewModel::mediaSkipPrevious,
+                        onMediaTogglePlayPause = viewModel::mediaTogglePlayPause,
+                        onMediaNext = viewModel::mediaSkipNext,
+                        onDismissNotification = viewModel::dismissNotifications,
                         onLaunchApp = viewModel::launchApp,
                         onLongPressApp = { app -> selectedContextApp = app },
                         modifier = pageModifier
@@ -165,8 +185,8 @@ fun LauncherRootScreen(
             // Full-Screen Theme Studio Gallery Carousel
             AnimatedVisibility(
                 visible = showThemeStudio,
-                enter = fadeIn(tween(260)) + scaleIn(tween(300, easing = FastOutSlowInEasing), initialScale = 0.94f),
-                exit = fadeOut(tween(200)) + scaleOut(tween(220), targetScale = 0.96f)
+                enter = if (reducedMotion) fadeIn(tween(80)) else fadeIn(tween(240)) + scaleIn(tween(280, easing = FastOutSlowInEasing), initialScale = 0.94f),
+                exit = if (reducedMotion) fadeOut(tween(80)) else fadeOut(tween(180)) + scaleOut(tween(200), targetScale = 0.96f)
             ) {
                 ThemeStudioScreen(
                     currentPreset = settings.themePreset,
@@ -179,57 +199,62 @@ fun LauncherRootScreen(
                 )
             }
 
-            // Swipe-Down Search Bar Overlay
+            // Unified Smart Search Overlay (Apps + Notes + Tasks + Recent + Quick Capture)
             AnimatedVisibility(
                 visible = showSearchOverlay,
-                enter = fadeIn(tween(220)) + slideInVertically(tween(280, easing = FastOutSlowInEasing)) { -it / 4 },
-                exit = fadeOut(tween(180)) + slideOutVertically(tween(200)) { -it / 4 }
+                enter = if (reducedMotion) fadeIn(tween(80)) else fadeIn(tween(200)) + slideInVertically(tween(260, easing = FastOutSlowInEasing)) { -it / 4 },
+                exit = if (reducedMotion) fadeOut(tween(80)) else fadeOut(tween(160)) + slideOutVertically(tween(180)) { -it / 4 }
             ) {
                 SearchOverlay(
                     allApps = uiState.allApps,
+                    recentApps = uiState.recentApps,
+                    tasks = settings.tasks,
+                    notes = settings.notes,
                     iconSize = settings.iconSize,
                     iconStyle = settings.iconStyle,
+                    labelScale = settings.labelScale,
+                    autoLaunchSingleResult = settings.autoLaunchSingleSearchResult,
+                    hapticStrength = settings.hapticStrength,
                     onDismiss = { showSearchOverlay = false },
                     onLaunchApp = viewModel::launchApp,
-                    onLongPressApp = { app -> selectedContextApp = app }
+                    onLongPressApp = { app -> selectedContextApp = app },
+                    onToggleTask = viewModel::toggleTask,
+                    onQuickAddTask = viewModel::addTask,
+                    onQuickAddNote = { text -> viewModel.addNote("Quick Idea", text) },
+                    onOpenNotesPage = { scope.launch { pagerState.animateScrollToPage(2) } }
                 )
             }
 
-            // Detailed Customize Studio (Clocks, Fonts, Icons, Frost, Backdrop, Updates)
+            // Detailed Customize Studio
             AnimatedVisibility(
                 visible = showCustomizeStudio,
-                enter = fadeIn(tween(240)) + scaleIn(tween(280, easing = FastOutSlowInEasing), initialScale = 0.92f),
-                exit = fadeOut(tween(180)) + scaleOut(tween(200), targetScale = 0.94f)
+                enter = if (reducedMotion) fadeIn(tween(80)) else fadeIn(tween(220)) + scaleIn(tween(260, easing = FastOutSlowInEasing), initialScale = 0.92f),
+                exit = if (reducedMotion) fadeOut(tween(80)) else fadeOut(tween(160)) + scaleOut(tween(180), targetScale = 0.94f)
             ) {
                 FrostSettingsPopover(
                     settings = settings,
                     hiddenApps = uiState.hiddenApps,
                     hasNotificationAccess = uiState.hasNotificationAccess,
+                    hasCalendarPermission = uiState.hasCalendarPermission,
+                    backupStatusMessage = backupStatusMessage,
                     onDismiss = { showCustomizeStudio = false },
                     onOpenThemeGallery = { showThemeStudio = true },
-                    onUseThemeBackdropChange = viewModel::setUseThemeBackdrop,
-                    onOpacityChange = viewModel::setFrostOpacity,
-                    onSurfaceEffectChange = viewModel::setSurfaceEffect,
-                    onClockStyleChange = viewModel::setClockStyle,
-                    onClockScaleChange = viewModel::setClockScale,
-                    onClockAlignmentChange = viewModel::setClockAlignment,
-                    onShowBatteryInClockChange = viewModel::setShowBatteryInClock,
-                    onTopSpaceFractionChange = viewModel::setTopSpaceFraction,
-                    onFontStyleChange = viewModel::setFontStyle,
-                    onIconStyleChange = viewModel::setIconStyle,
-                    onIconSizeChange = viewModel::setIconSize,
-                    onAlignmentChange = viewModel::setAppAlignment,
-                    onSortOrderChange = viewModel::setSortOrder,
+                    onUpdateSettings = viewModel::updateSettings,
+                    onCreateFolder = { name -> viewModel.createFolder(name) },
+                    onDeleteFolder = viewModel::deleteFolder,
                     onUnhideApp = viewModel::toggleHidden,
-                    onOpenNotificationSettings = viewModel::openNotificationSettings
+                    onOpenNotificationSettings = viewModel::openNotificationSettings,
+                    onRequestCalendarPermission = onRequestCalendarPermission,
+                    onExportBackup = onExportBackup,
+                    onImportBackup = onImportBackup
                 )
             }
 
-            // Long-Press App Options & Live Notifications Dialog
+            // Long-Press App Options + Rename + Folders + Live Notifications
             AnimatedVisibility(
                 visible = selectedContextApp != null,
-                enter = fadeIn(tween(220)) + slideInVertically(tween(260, easing = FastOutSlowInEasing)) { it / 4 },
-                exit = fadeOut(tween(180)) + slideOutVertically(tween(200)) { it / 4 }
+                enter = if (reducedMotion) fadeIn(tween(80)) else fadeIn(tween(200)) + slideInVertically(tween(240, easing = FastOutSlowInEasing)) { it / 4 },
+                exit = if (reducedMotion) fadeOut(tween(80)) else fadeOut(tween(160)) + slideOutVertically(tween(180)) { it / 4 }
             ) {
                 lastContextApp?.let { app ->
                     val notifications = uiState.notificationsByPackage[app.packageName].orEmpty()
@@ -237,11 +262,16 @@ fun LauncherRootScreen(
                     AppContextDialog(
                         app = app,
                         isFavorite = isFavorite,
+                        folders = settings.folders,
                         notifications = notifications,
                         hasNotificationAccess = uiState.hasNotificationAccess,
                         onDismiss = { selectedContextApp = null },
                         onOpenApp = { viewModel.launchApp(app) },
                         onToggleFavorite = { viewModel.toggleFavorite(app.packageName) },
+                        onRenameApp = { newName -> viewModel.renameApp(app.packageName, newName) },
+                        onToggleInFolder = { folderId -> viewModel.toggleAppInFolder(folderId, app.packageName) },
+                        onCreateFolderWithApp = { folderName -> viewModel.createFolder(folderName, app.packageName) },
+                        onDismissNotifications = { viewModel.dismissNotifications(app.packageName) },
                         onHideApp = { viewModel.toggleHidden(app.packageName) },
                         onOpenAppInfo = { viewModel.openAppInfo(app.packageName) },
                         onUninstall = { viewModel.requestUninstall(app.packageName) },

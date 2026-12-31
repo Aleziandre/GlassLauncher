@@ -39,7 +39,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.ArrowDownward
+import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.BatteryChargingFull
 import androidx.compose.material.icons.outlined.BatteryStd
 import androidx.compose.material.icons.outlined.ChevronRight
@@ -67,11 +71,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -79,10 +83,13 @@ import androidx.compose.ui.zIndex
 import com.glasslauncher.app.data.AppAlignment
 import com.glasslauncher.app.data.BuiltInWidgetType
 import com.glasslauncher.app.data.LauncherSettings
+import com.glasslauncher.app.data.MediaPlaybackInfo
 import com.glasslauncher.app.data.WidgetGridPlacement
 import com.glasslauncher.app.ui.components.BrightnessWidget
 import com.glasslauncher.app.ui.components.CustomLauncherClock
+import com.glasslauncher.app.ui.components.MediaControlWidget
 import com.glasslauncher.app.ui.components.VolumeKnobWidget
+import com.glasslauncher.app.ui.components.triggerLauncherHaptic
 import com.glasslauncher.app.ui.theme.GlassSurface
 import com.glasslauncher.app.ui.theme.LocalGlassPalette
 import com.glasslauncher.app.viewmodel.LauncherViewModel
@@ -92,30 +99,38 @@ private const val GRID_COLUMNS = LauncherViewModel.GRID_COLS
 private const val GRID_ROWS = LauncherViewModel.GRID_MAX_ROWS
 
 /**
- * 4-Column Movable & Side-by-Side Resizable Grid Widget Canvas.
- * Widgets are cardless by default, can sit side-by-side in any grid cells,
- * and can be dragged to move or resized via edge/corner handles in Edit Grid mode.
+ * 4-Column Movable & Side-by-Side Resizable Grid Widget Canvas:
+ * - Supports Drag-and-Drop + Corner Resizing AND Accessible Tap-to-Move / Resize Toolbar!
+ * - Includes live cardless Now Playing Media widget, Rotary Volume Knob, Brightness,
+ *   Custom Clock, Battery, Focus Counter, and real Android AppWidgets.
  */
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun WidgetsPanel(
     settings: LauncherSettings,
+    mediaPlayback: MediaPlaybackInfo?,
+    hasNotificationAccess: Boolean,
     appWidgetHost: AppWidgetHost,
     appWidgetManager: AppWidgetManager,
     onToggleBuiltInWidget: (BuiltInWidgetType) -> Unit,
     onPickSystemWidget: () -> Unit,
     onRemoveSystemWidget: (Int) -> Unit,
     onMoveOrResizeWidget: (widgetKey: String, col: Int, row: Int, colSpan: Int, rowSpan: Int) -> Unit,
+    onMediaPrev: () -> Unit,
+    onMediaTogglePlayPause: () -> Unit,
+    onMediaNext: () -> Unit,
+    onOpenNotificationAccess: () -> Unit,
     onBackToApps: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalGlassPalette.current
     val ink = palette.wallpaperOverlayText
     val density = LocalDensity.current
-    val haptic = LocalHapticFeedback.current
-    var isEditing by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val view = LocalView.current
 
-    // Active drag/resize preview ghost cell
+    var isEditing by remember { mutableStateOf(false) }
+    var selectedWidgetKey by remember { mutableStateOf<String?>(null) }
     var ghostPlacement by remember { mutableStateOf<WidgetGridPlacement?>(null) }
 
     val activeEntries: List<Pair<String, WidgetGridPlacement>> = remember(
@@ -130,8 +145,8 @@ fun WidgetsPanel(
                 widgetKey = key,
                 col = (idx % 2) * 2,
                 row = (idx / 2) * 2,
-                colSpan = if (type == BuiltInWidgetType.CLOCK_WIDGET) 4 else 2,
-                rowSpan = 2
+                colSpan = if (type == BuiltInWidgetType.CLOCK_WIDGET || type == BuiltInWidgetType.MEDIA_PLAYER) 4 else 2,
+                rowSpan = if (type == BuiltInWidgetType.MEDIA_PLAYER) 1 else 2
             )
             result.add(key to placement)
         }
@@ -149,6 +164,10 @@ fun WidgetsPanel(
         result
     }
 
+    val selectedEntry = remember(selectedWidgetKey, activeEntries) {
+        activeEntries.firstOrNull { it.first == selectedWidgetKey }
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -157,7 +176,7 @@ fun WidgetsPanel(
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Minimal Monochrome Header
+        // Minimal Header
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -180,7 +199,10 @@ fun WidgetsPanel(
                         .clip(CircleShape)
                         .background(if (isEditing) palette.accent else ink.copy(alpha = 0.12f))
                         .border(0.75.dp, ink.copy(alpha = 0.28f), CircleShape)
-                        .clickable { isEditing = !isEditing }
+                        .clickable {
+                            isEditing = !isEditing
+                            if (!isEditing) selectedWidgetKey = null
+                        }
                         .padding(horizontal = 12.dp, vertical = 7.dp)
                 ) {
                     Row(
@@ -229,7 +251,7 @@ fun WidgetsPanel(
             }
         }
 
-        // Widget Picker & Instructions Bar in Edit Grid Mode
+        // Widget Picker & Accessible Tap-to-Move/Resize Controls in Edit Grid Mode
         if (isEditing) {
             GlassSurface(
                 modifier = Modifier.fillMaxWidth(),
@@ -242,11 +264,65 @@ fun WidgetsPanel(
                     modifier = Modifier.padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text(
-                        text = "Drag any widget to place it next to another · Drag corners to resize on the 4-col grid",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.secondaryTextOnCard
-                    )
+                    if (selectedEntry != null) {
+                        val (selKey, selPlacement) = selectedEntry
+                        Text(
+                            text = "Selected Widget · Col ${selPlacement.col + 1}, Row ${selPlacement.row + 1} (${selPlacement.colSpan}×${selPlacement.rowSpan})",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.primaryTextOnCard
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            // Accessible D-Pad Move Buttons
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                AccessibleGridButton(Icons.AutoMirrored.Outlined.ArrowBack, "Move left") {
+                                    triggerLauncherHaptic(context, view, settings.hapticStrength)
+                                    onMoveOrResizeWidget(selKey, selPlacement.col - 1, selPlacement.row, selPlacement.colSpan, selPlacement.rowSpan)
+                                }
+                                AccessibleGridButton(Icons.Outlined.ArrowUpward, "Move up") {
+                                    triggerLauncherHaptic(context, view, settings.hapticStrength)
+                                    onMoveOrResizeWidget(selKey, selPlacement.col, selPlacement.row - 1, selPlacement.colSpan, selPlacement.rowSpan)
+                                }
+                                AccessibleGridButton(Icons.Outlined.ArrowDownward, "Move down") {
+                                    triggerLauncherHaptic(context, view, settings.hapticStrength)
+                                    onMoveOrResizeWidget(selKey, selPlacement.col, selPlacement.row + 1, selPlacement.colSpan, selPlacement.rowSpan)
+                                }
+                                AccessibleGridButton(Icons.AutoMirrored.Outlined.ArrowForward, "Move right") {
+                                    triggerLauncherHaptic(context, view, settings.hapticStrength)
+                                    onMoveOrResizeWidget(selKey, selPlacement.col + 1, selPlacement.row, selPlacement.colSpan, selPlacement.rowSpan)
+                                }
+                            }
+
+                            // Accessible Width / Height Resize Buttons
+                            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                AccessibleTextGridButton("W−") {
+                                    triggerLauncherHaptic(context, view, settings.hapticStrength)
+                                    onMoveOrResizeWidget(selKey, selPlacement.col, selPlacement.row, selPlacement.colSpan - 1, selPlacement.rowSpan)
+                                }
+                                AccessibleTextGridButton("W+") {
+                                    triggerLauncherHaptic(context, view, settings.hapticStrength)
+                                    onMoveOrResizeWidget(selKey, selPlacement.col, selPlacement.row, selPlacement.colSpan + 1, selPlacement.rowSpan)
+                                }
+                                AccessibleTextGridButton("H−") {
+                                    triggerLauncherHaptic(context, view, settings.hapticStrength)
+                                    onMoveOrResizeWidget(selKey, selPlacement.col, selPlacement.row, selPlacement.colSpan, selPlacement.rowSpan - 1)
+                                }
+                                AccessibleTextGridButton("H+") {
+                                    triggerLauncherHaptic(context, view, settings.hapticStrength)
+                                    onMoveOrResizeWidget(selKey, selPlacement.col, selPlacement.row, selPlacement.colSpan, selPlacement.rowSpan + 1)
+                                }
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = "Tap any widget for Move/Resize buttons, or drag directly on the 4-col grid",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.secondaryTextOnCard
+                        )
+                    }
 
                     FlowRow(
                         modifier = Modifier.fillMaxWidth(),
@@ -303,8 +379,8 @@ fun WidgetsPanel(
 
         // Scrollable 4-Column Interactive Grid Canvas
         val visibleRows = remember(activeEntries, isEditing) {
-            val maxUsedRow = activeEntries.maxOfOrNull { it.second.row + it.second.rowSpan } ?: 4
-            if (isEditing) (maxUsedRow + 3).coerceIn(7, GRID_ROWS) else (maxUsedRow + 1).coerceIn(5, GRID_ROWS)
+            val maxUsedRow = activeEntries.maxOfOrNull { it.second.row + it.second.rowSpan } ?: 5
+            if (isEditing) (maxUsedRow + 3).coerceIn(7, GRID_ROWS) else (maxUsedRow + 1).coerceIn(6, GRID_ROWS)
         }
         val rowHeightDp = 84.dp
         val cellGapDp = 10.dp
@@ -326,7 +402,6 @@ fun WidgetsPanel(
                     .fillMaxWidth()
                     .height(canvasHeightDp)
             ) {
-                // Dotted hairline grid guidelines visible during Edit Mode
                 if (isEditing) {
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         val gapPx = cellGapDp.toPx()
@@ -350,7 +425,6 @@ fun WidgetsPanel(
                     }
                 }
 
-                // Live target snap highlight when moving or resizing
                 ghostPlacement?.let { ghost ->
                     val gx = (colWidthDp + cellGapDp) * ghost.col
                     val gy = (rowHeightDp + cellGapDp) * ghost.row
@@ -368,7 +442,6 @@ fun WidgetsPanel(
                     )
                 }
 
-                // Render every grid widget
                 activeEntries.forEach { (widgetKey, placement) ->
                     var dragOffsetX by remember(widgetKey, placement) { mutableFloatStateOf(0f) }
                     var dragOffsetY by remember(widgetKey, placement) { mutableFloatStateOf(0f) }
@@ -376,6 +449,7 @@ fun WidgetsPanel(
                     var resizeDeltaY by remember(widgetKey, placement) { mutableFloatStateOf(0f) }
                     var isDraggingThis by remember(widgetKey) { mutableStateOf(false) }
 
+                    val isSelected = isEditing && selectedWidgetKey == widgetKey
                     val baseX = (colWidthDp + cellGapDp) * placement.col
                     val baseY = (rowHeightDp + cellGapDp) * placement.row
                     val baseW = colWidthDp * placement.colSpan + cellGapDp * (placement.colSpan - 1)
@@ -386,7 +460,7 @@ fun WidgetsPanel(
 
                     Box(
                         modifier = Modifier
-                            .zIndex(if (isDraggingThis) 10f else 1f)
+                            .zIndex(if (isDraggingThis) 10f else if (isSelected) 5f else 1f)
                             .offset {
                                 IntOffset(
                                     x = (with(density) { baseX.toPx() } + dragOffsetX).roundToInt(),
@@ -400,16 +474,18 @@ fun WidgetsPanel(
                                     Modifier
                                         .clip(RoundedCornerShape(18.dp))
                                         .border(
-                                            width = 1.25.dp,
-                                            color = ink.copy(alpha = if (isDraggingThis) 0.95f else 0.45f),
+                                            width = if (isSelected || isDraggingThis) 2.dp else 1.dp,
+                                            color = if (isSelected || isDraggingThis) palette.accent else ink.copy(alpha = 0.42f),
                                             shape = RoundedCornerShape(18.dp)
                                         )
-                                        .background(ink.copy(alpha = if (isDraggingThis) 0.14f else 0.06f))
+                                        .background(ink.copy(alpha = if (isSelected || isDraggingThis) 0.14f else 0.06f))
+                                        .clickable { selectedWidgetKey = widgetKey }
                                         .pointerInput(widgetKey, placement, colPitchPx, rowPitchPx) {
                                             detectDragGestures(
                                                 onDragStart = {
+                                                    selectedWidgetKey = widgetKey
                                                     isDraggingThis = true
-                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    triggerLauncherHaptic(context, view, settings.hapticStrength, isHeavy = true)
                                                     ghostPlacement = placement
                                                 },
                                                 onDragEnd = {
@@ -445,14 +521,14 @@ fun WidgetsPanel(
                                     Modifier.combinedClickable(
                                         onClick = {},
                                         onLongClick = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            triggerLauncherHaptic(context, view, settings.hapticStrength, isHeavy = true)
                                             isEditing = true
+                                            selectedWidgetKey = widgetKey
                                         }
                                     )
                                 }
                             )
                     ) {
-                        // Widget content — cardless directly over theme backdrop / wallpaper
                         when {
                             widgetKey.startsWith("builtin_") -> {
                                 val enumName = widgetKey.removePrefix("builtin_")
@@ -460,6 +536,16 @@ fun WidgetsPanel(
                                 when (builtIn) {
                                     BuiltInWidgetType.VOLUME_KNOB -> VolumeKnobWidget(interactive = !isEditing)
                                     BuiltInWidgetType.BRIGHTNESS_BAR -> BrightnessWidget(interactive = !isEditing)
+                                    BuiltInWidgetType.MEDIA_PLAYER -> MediaControlWidget(
+                                        media = mediaPlayback,
+                                        hasNotificationAccess = hasNotificationAccess,
+                                        interactive = !isEditing,
+                                        onPrevious = onMediaPrev,
+                                        onTogglePlayPause = onMediaTogglePlayPause,
+                                        onNext = onMediaNext,
+                                        onRequestAccess = onOpenNotificationAccess,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
                                     BuiltInWidgetType.CLOCK_WIDGET -> {
                                         Box(
                                             modifier = Modifier.fillMaxSize(),
@@ -496,7 +582,6 @@ fun WidgetsPanel(
                             }
                         }
 
-                        // Edit Grid Overlays: Move indicator, Remove button, Corner Resize handle
                         if (isEditing) {
                             Icon(
                                 imageVector = Icons.Outlined.DragIndicator,
@@ -510,6 +595,7 @@ fun WidgetsPanel(
 
                             IconButton(
                                 onClick = {
+                                    if (selectedWidgetKey == widgetKey) selectedWidgetKey = null
                                     if (widgetKey.startsWith("builtin_")) {
                                         runCatching {
                                             BuiltInWidgetType.valueOf(widgetKey.removePrefix("builtin_"))
@@ -533,7 +619,6 @@ fun WidgetsPanel(
                                 )
                             }
 
-                            // Bottom-right grid cell resize handle
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.BottomEnd)
@@ -544,6 +629,7 @@ fun WidgetsPanel(
                                     .pointerInput(widgetKey, placement, colPitchPx, rowPitchPx) {
                                         detectDragGestures(
                                             onDragStart = {
+                                                selectedWidgetKey = widgetKey
                                                 isDraggingThis = true
                                                 ghostPlacement = placement
                                             },
@@ -590,6 +676,52 @@ fun WidgetsPanel(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun AccessibleGridButton(
+    icon: ImageVector,
+    description: String,
+    onClick: () -> Unit
+) {
+    val palette = LocalGlassPalette.current
+    Box(
+        modifier = Modifier
+            .size(34.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(palette.accent.copy(alpha = 0.16f))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = description,
+            tint = palette.primaryTextOnCard,
+            modifier = Modifier.size(17.dp)
+        )
+    }
+}
+
+@Composable
+private fun AccessibleTextGridButton(
+    label: String,
+    onClick: () -> Unit
+) {
+    val palette = LocalGlassPalette.current
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(palette.accent.copy(alpha = 0.16f))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = palette.primaryTextOnCard
+        )
     }
 }
 

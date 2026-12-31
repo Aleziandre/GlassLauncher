@@ -4,32 +4,136 @@ import android.app.Notification
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.media.MediaMetadata
+import android.media.session.MediaController
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.lang.ref.WeakReference
 
 /**
- * Listens for active Android notifications so GlassLauncher can display
- * unread counts on app rows and full notification previews in the long-press menu.
+ * Listens for active Android notifications and active MediaSessions so GlassLauncher can:
+ * - Display unread badges & Niagara-style inline notification previews
+ * - Dismiss notifications when swiping right on an app row
+ * - Control active music/podcast playback (Play/Pause/Next/Prev) from Home & the Widget Grid
  */
 class LauncherNotificationService : NotificationListenerService() {
 
+    private var activeMediaController: MediaController? = null
+
+    private val mediaCallback = object : MediaController.Callback() {
+        override fun onPlaybackStateChanged(state: PlaybackState?) {
+            publishMediaState(activeMediaController)
+        }
+
+        override fun onMetadataChanged(metadata: MediaMetadata?) {
+            publishMediaState(activeMediaController)
+        }
+    }
+
     override fun onListenerConnected() {
         super.onListenerConnected()
+        instanceRef = WeakReference(this)
         refreshActiveNotifications()
+        refreshActiveMediaSession()
+    }
+
+    override fun onListenerDisconnected() {
+        super.onListenerDisconnected()
+        detachMediaController()
+        instanceRef = null
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         super.onNotificationPosted(sbn)
         refreshActiveNotifications()
+        refreshActiveMediaSession()
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
         super.onNotificationRemoved(sbn)
         refreshActiveNotifications()
+        refreshActiveMediaSession()
+    }
+
+    fun dismissNotificationsForPackage(packageName: String) {
+        val active = runCatching { activeNotifications }.getOrNull() ?: return
+        active
+            .filter { it.packageName == packageName && it.isClearable }
+            .forEach { sbn ->
+                runCatching { cancelNotification(sbn.key) }
+            }
+        refreshActiveNotifications()
+    }
+
+    fun refreshActiveMediaSession() {
+        val manager = getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager ?: return
+        val component = ComponentName(this, LauncherNotificationService::class.java)
+        val controllers = runCatching { manager.getActiveSessions(component) }.getOrNull().orEmpty()
+        val chosen = controllers.firstOrNull {
+            it.playbackState?.state == PlaybackState.STATE_PLAYING
+        } ?: controllers.firstOrNull()
+
+        if (chosen?.sessionToken != activeMediaController?.sessionToken) {
+            detachMediaController()
+            activeMediaController = chosen
+            runCatching { chosen?.registerCallback(mediaCallback) }
+        }
+        publishMediaState(chosen)
+    }
+
+    private fun detachMediaController() {
+        runCatching { activeMediaController?.unregisterCallback(mediaCallback) }
+        activeMediaController = null
+    }
+
+    private fun publishMediaState(controller: MediaController?) {
+        if (controller == null) {
+            _mediaPlayback.value = null
+            return
+        }
+        val meta = controller.metadata
+        val title = meta?.getString(MediaMetadata.METADATA_KEY_TITLE)?.trim().orEmpty()
+        val artist = meta?.getString(MediaMetadata.METADATA_KEY_ARTIST)?.trim().orEmpty()
+            .ifEmpty { meta?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)?.trim().orEmpty() }
+        val isPlaying = controller.playbackState?.state == PlaybackState.STATE_PLAYING
+
+        _mediaPlayback.value = if (title.isBlank() && artist.isBlank()) {
+            null
+        } else {
+            MediaPlaybackInfo(
+                title = title.ifBlank { "Now Playing" },
+                artist = artist.ifBlank { controller.packageName },
+                packageName = controller.packageName,
+                isPlaying = isPlaying
+            )
+        }
+    }
+
+    private fun togglePlayPauseInternal() {
+        val controller = activeMediaController ?: run {
+            refreshActiveMediaSession()
+            activeMediaController
+        } ?: return
+        val isPlaying = controller.playbackState?.state == PlaybackState.STATE_PLAYING
+        if (isPlaying) {
+            controller.transportControls.pause()
+        } else {
+            controller.transportControls.play()
+        }
+    }
+
+    private fun skipNextInternal() {
+        activeMediaController?.transportControls?.skipToNext()
+    }
+
+    private fun skipPreviousInternal() {
+        activeMediaController?.transportControls?.skipToPrevious()
     }
 
     private fun refreshActiveNotifications() {
@@ -56,10 +160,36 @@ class LauncherNotificationService : NotificationListenerService() {
     }
 
     companion object {
+        @Volatile
+        private var instanceRef: WeakReference<LauncherNotificationService>? = null
+
         private val _notificationsByPackage =
             MutableStateFlow<Map<String, List<AppNotificationItem>>>(emptyMap())
         val notificationsByPackage: StateFlow<Map<String, List<AppNotificationItem>>> =
             _notificationsByPackage.asStateFlow()
+
+        private val _mediaPlayback = MutableStateFlow<MediaPlaybackInfo?>(null)
+        val mediaPlayback: StateFlow<MediaPlaybackInfo?> = _mediaPlayback.asStateFlow()
+
+        fun dismissPackageNotifications(packageName: String) {
+            instanceRef?.get()?.dismissNotificationsForPackage(packageName)
+        }
+
+        fun mediaTogglePlayPause() {
+            instanceRef?.get()?.togglePlayPauseInternal()
+        }
+
+        fun mediaSkipNext() {
+            instanceRef?.get()?.skipNextInternal()
+        }
+
+        fun mediaSkipPrevious() {
+            instanceRef?.get()?.skipPreviousInternal()
+        }
+
+        fun refreshMedia() {
+            instanceRef?.get()?.refreshActiveMediaSession()
+        }
 
         fun isNotificationAccessGranted(context: Context): Boolean {
             val enabledListeners = Settings.Secure.getString(

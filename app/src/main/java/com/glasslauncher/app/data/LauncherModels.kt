@@ -7,6 +7,7 @@ data class InstalledApp(
     val packageName: String,
     val activityName: String,
     val label: String,
+    val originalLabel: String = label,
     val icon: Drawable? = null
 )
 
@@ -16,6 +17,18 @@ data class AppNotificationItem(
     val title: String,
     val text: String,
     val postTime: Long
+)
+
+data class MediaPlaybackInfo(
+    val title: String,
+    val artist: String,
+    val packageName: String,
+    val isPlaying: Boolean
+)
+
+data class CalendarEventPreview(
+    val title: String,
+    val timeLabel: String
 )
 
 @Serializable
@@ -76,6 +89,34 @@ enum class IconSizeOption(val displayName: String, val sizeDp: Int) {
 }
 
 @Serializable
+enum class RowDensityOption(val displayName: String, val verticalPaddingDp: Int) {
+    COMPACT("Compact", 6),
+    COMFORTABLE("Comfortable", 10),
+    LARGE("Large (56dp)", 15)
+}
+
+@Serializable
+enum class HapticStrength(val displayName: String) {
+    OFF("Off"),
+    SUBTLE("Subtle"),
+    CRISP("Crisp")
+}
+
+@Serializable
+enum class QuickActionType(val displayName: String) {
+    SEARCH("Search"),
+    THEME_STUDIO("Themes"),
+    CUSTOMIZE("Customize"),
+    NONE("Hidden")
+}
+
+@Serializable
+enum class SwipeDownAction(val displayName: String) {
+    OPEN_SEARCH("Open Search"),
+    NOTIFICATION_SHADE("Notifications")
+}
+
+@Serializable
 enum class AppAlignment(val displayName: String) {
     LEFT("Left"),
     CENTER("Center"),
@@ -87,6 +128,13 @@ enum class AppSortOrder(val displayName: String) {
     ALPHABETICAL_ASC("A–Z"),
     ALPHABETICAL_DESC("Z–A")
 }
+
+@Serializable
+data class AppFolder(
+    val id: String,
+    val name: String,
+    val packageNames: List<String> = emptyList()
+)
 
 @Serializable
 data class TaskItem(
@@ -107,6 +155,7 @@ data class NoteItem(
 enum class BuiltInWidgetType(val displayName: String) {
     VOLUME_KNOB("Volume Knob"),
     BRIGHTNESS_BAR("Brightness"),
+    MEDIA_PLAYER("Now Playing"),
     CLOCK_WIDGET("Custom Clock"),
     BATTERY_STATUS("Battery"),
     QUICK_FOCUS("Focus Counter")
@@ -131,17 +180,39 @@ data class LauncherSettings(
     val clockScale: Float = 1.0f,
     val clockAlignment: AppAlignment = AppAlignment.CENTER,
     val showBatteryInClock: Boolean = true,
+    val showNextCalendarEvent: Boolean = true,
+    val showMediaOnHome: Boolean = true,
     val topSpaceFraction: Float = 0.34f,
+    val bottomAnchorFavorites: Boolean = false,
     val fontStyle: FontStyleOption = FontStyleOption.GEOMETRIC,
+    val labelScale: Float = 1.0f,
+    val rowDensity: RowDensityOption = RowDensityOption.COMFORTABLE,
     val iconStyle: IconStyleOption = IconStyleOption.MONO_LINE,
     val iconSize: IconSizeOption = IconSizeOption.MEDIUM,
     val appAlignment: AppAlignment = AppAlignment.LEFT,
     val sortOrder: AppSortOrder = AppSortOrder.ALPHABETICAL_ASC,
+    // One-Handed Ergonomics & Accessibility
+    val leftHandedMode: Boolean = false,
+    val alphabetRailHeightFraction: Float = 0.50f,
+    val alphabetRailBottomOffsetDp: Int = 28,
+    val bottomQuickAction: QuickActionType = QuickActionType.SEARCH,
+    val swipeDownAction: SwipeDownAction = SwipeDownAction.OPEN_SEARCH,
+    val doubleTapAction: QuickActionType = QuickActionType.THEME_STUDIO,
+    val contrastProtection: Boolean = false,
+    val reducedMotion: Boolean = false,
+    val hapticStrength: HapticStrength = HapticStrength.CRISP,
+    // Productivity & Smart Launcher
+    val showInlineNotifications: Boolean = true,
+    val autoLaunchSingleSearchResult: Boolean = true,
     val favoritePackages: List<String> = emptyList(),
+    val recentPackages: List<String> = emptyList(),
     val hiddenPackages: Set<String> = emptySet(),
+    val customAppLabels: Map<String, String> = emptyMap(),
+    val folders: List<AppFolder> = emptyList(),
     val enabledBuiltInWidgets: List<BuiltInWidgetType> = listOf(
         BuiltInWidgetType.VOLUME_KNOB,
         BuiltInWidgetType.BRIGHTNESS_BAR,
+        BuiltInWidgetType.MEDIA_PLAYER,
         BuiltInWidgetType.CLOCK_WIDGET,
         BuiltInWidgetType.BATTERY_STATUS
     ),
@@ -160,17 +231,21 @@ data class LauncherSettings(
                 widgetKey = "builtin_${BuiltInWidgetType.BRIGHTNESS_BAR.name}",
                 col = 2, row = 0, colSpan = 2, rowSpan = 2
             ),
+            "builtin_${BuiltInWidgetType.MEDIA_PLAYER.name}" to WidgetGridPlacement(
+                widgetKey = "builtin_${BuiltInWidgetType.MEDIA_PLAYER.name}",
+                col = 0, row = 2, colSpan = 4, rowSpan = 1
+            ),
             "builtin_${BuiltInWidgetType.CLOCK_WIDGET.name}" to WidgetGridPlacement(
                 widgetKey = "builtin_${BuiltInWidgetType.CLOCK_WIDGET.name}",
-                col = 0, row = 2, colSpan = 4, rowSpan = 2
+                col = 0, row = 3, colSpan = 4, rowSpan = 2
             ),
             "builtin_${BuiltInWidgetType.BATTERY_STATUS.name}" to WidgetGridPlacement(
                 widgetKey = "builtin_${BuiltInWidgetType.BATTERY_STATUS.name}",
-                col = 0, row = 4, colSpan = 2, rowSpan = 1
+                col = 0, row = 5, colSpan = 2, rowSpan = 1
             ),
             "builtin_${BuiltInWidgetType.QUICK_FOCUS.name}" to WidgetGridPlacement(
                 widgetKey = "builtin_${BuiltInWidgetType.QUICK_FOCUS.name}",
-                col = 2, row = 4, colSpan = 2, rowSpan = 1
+                col = 2, row = 5, colSpan = 2, rowSpan = 1
             )
         )
 

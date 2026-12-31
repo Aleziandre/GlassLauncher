@@ -1,11 +1,5 @@
 package com.glasslauncher.app.ui.components
 
-import android.content.Context
-import android.os.Build
-import android.os.VibrationEffect
-import android.os.Vibrator
-import android.os.VibratorManager
-import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -48,23 +42,35 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.glasslauncher.app.data.HapticStrength
 import com.glasslauncher.app.ui.theme.LocalGlassPalette
 import kotlin.math.exp
 import kotlin.math.roundToInt
 
 /**
- * Niagara-style interactive wave alphabet scrubber.
- * Dragging vertically along the right edge bends nearby letters outward in a smooth Gaussian wave,
- * displays a floating circular letter indicator bubble, and triggers crisp vibration ticks on each letter.
+ * Thumb-Zone Niagara-style interactive wave alphabet scrubber:
+ * - Compacted into the lower thumb arc by default (configurable heightFraction & bottom offset)
+ *   so even '★' and 'A' are effortless to reach one-handed.
+ * - Supports Left-Handed Mode (flips to the left edge and bends the wave rightward).
+ * - Respects Reduced Motion and configurable Haptic Strength (Off / Subtle / Crisp).
+ * - Exposes TalkBack live-region announcements when scrubbing.
  */
 @Composable
 fun AlphabetIndexRail(
     letters: List<Char>,
     activeLetter: Char?,
+    heightFraction: Float = 0.50f,
+    isLeftHanded: Boolean = false,
+    reducedMotion: Boolean = false,
+    hapticStrength: HapticStrength = HapticStrength.CRISP,
     onLetterSelected: (Char) -> Unit,
     onScrubStateChanged: (isScrubbing: Boolean, scrubbedLetter: Char?) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
@@ -82,7 +88,7 @@ fun AlphabetIndexRail(
     var lastTriggeredIndex by remember { mutableIntStateOf(-1) }
 
     val waveFactor by animateFloatAsState(
-        targetValue = if (isScrubbing) 1f else 0f,
+        targetValue = if (isScrubbing && !reducedMotion) 1f else 0f,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioNoBouncy,
             stiffness = Spring.StiffnessMedium
@@ -90,10 +96,11 @@ fun AlphabetIndexRail(
         label = "alphabetWaveFactor"
     )
 
-    val maxWavePx = with(density) { 86.dp.toPx() }
-    val sigmaPx = with(density) { 82.dp.toPx() }
-    val bubbleExtraOffsetPx = with(density) { 52.dp.toPx() }
+    val maxWavePx = with(density) { 80.dp.toPx() }
+    val sigmaPx = with(density) { 68.dp.toPx() }
+    val bubbleExtraOffsetPx = with(density) { 50.dp.toPx() }
     val bubbleSizePx = with(density) { 46.dp.toPx() }
+    val directionSign = if (isLeftHanded) 1f else -1f
 
     fun handleTouchAt(yPx: Float) {
         val clampedY = yPx.coerceIn(0f, railHeightPx.toFloat().coerceAtLeast(1f))
@@ -104,33 +111,49 @@ fun AlphabetIndexRail(
 
         if (idx != lastTriggeredIndex) {
             lastTriggeredIndex = idx
-            triggerTickVibration(context, view)
+            triggerLauncherHaptic(context, view, hapticStrength, isHeavy = false)
             val chosen = letters[idx]
             onLetterSelected(chosen)
             onScrubStateChanged(true, chosen)
         }
     }
 
+    val currentScrubbedChar = letters.getOrNull(lastTriggeredIndex)
+
     Box(
         modifier = modifier
             .width(156.dp)
-            .fillMaxHeight(0.76f)
-            .onSizeChanged { railHeightPx = it.height.coerceAtLeast(1) },
-        contentAlignment = Alignment.CenterEnd
+            .fillMaxHeight(heightFraction.coerceIn(0.34f, 0.78f))
+            .onSizeChanged { railHeightPx = it.height.coerceAtLeast(1) }
+            .semantics {
+                contentDescription = if (isScrubbing && currentScrubbedChar != null) {
+                    if (currentScrubbedChar == '★') "Favorites" else "Letter $currentScrubbedChar"
+                } else {
+                    "Alphabet index slider"
+                }
+                if (isScrubbing) {
+                    liveRegion = LiveRegionMode.Polite
+                }
+            },
+        contentAlignment = if (isLeftHanded) Alignment.CenterStart else Alignment.CenterEnd
     ) {
-        // Floating circular bubble showing the actively scrubbed letter (like Niagara's "( E )")
-        val currentScrubbedChar = letters.getOrNull(lastTriggeredIndex)
+        // Floating circular bubble showing the actively scrubbed letter
         AnimatedVisibility(
             visible = isScrubbing && currentScrubbedChar != null,
-            enter = fadeIn() + scaleIn(initialScale = 0.7f),
-            exit = fadeOut() + scaleOut(targetScale = 0.7f),
+            enter = if (reducedMotion) fadeIn() else fadeIn() + scaleIn(initialScale = 0.7f),
+            exit = if (reducedMotion) fadeOut() else fadeOut() + scaleOut(targetScale = 0.7f),
             modifier = Modifier
-                .align(Alignment.TopEnd)
+                .align(if (isLeftHanded) Alignment.TopStart else Alignment.TopEnd)
                 .offset {
                     val y = (touchYPx - bubbleSizePx / 2f)
                         .coerceIn(0f, (railHeightPx - bubbleSizePx).coerceAtLeast(0f))
+                    val xMag = if (reducedMotion) {
+                        bubbleExtraOffsetPx + 24f
+                    } else {
+                        maxWavePx + bubbleExtraOffsetPx
+                    }
                     IntOffset(
-                        x = -(maxWavePx + bubbleExtraOffsetPx).roundToInt(),
+                        x = (directionSign * xMag).roundToInt(),
                         y = y.roundToInt()
                     )
                 }
@@ -154,12 +177,12 @@ fun AlphabetIndexRail(
             }
         }
 
-        // Interactive vertical letter column (touch zone on the right edge)
+        // Interactive vertical letter column inside the thumb zone
         Column(
             modifier = Modifier
                 .fillMaxHeight()
                 .width(44.dp)
-                .pointerInput(letters) {
+                .pointerInput(letters, hapticStrength) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         isScrubbing = true
@@ -169,9 +192,7 @@ fun AlphabetIndexRail(
                         while (true) {
                             val event = awaitPointerEvent()
                             val change = event.changes.firstOrNull() ?: break
-                            if (!change.pressed) {
-                                break
-                            }
+                            if (!change.pressed) break
                             change.consume()
                             handleTouchAt(change.position.y)
                         }
@@ -180,8 +201,11 @@ fun AlphabetIndexRail(
                         onScrubStateChanged(false, null)
                     }
                 }
-                .padding(end = 6.dp),
-            horizontalAlignment = Alignment.End,
+                .padding(
+                    start = if (isLeftHanded) 6.dp else 0.dp,
+                    end = if (isLeftHanded) 0.dp else 6.dp
+                ),
+            horizontalAlignment = if (isLeftHanded) Alignment.Start else Alignment.End,
             verticalArrangement = Arrangement.SpaceEvenly
         ) {
             val itemHeight = railHeightPx.toFloat() / letters.size.coerceAtLeast(1)
@@ -190,7 +214,7 @@ fun AlphabetIndexRail(
                 val itemCenterY = (index + 0.5f) * itemHeight
                 val dist = if (touchYPx >= 0f) (itemCenterY - touchYPx) else 10_000f
                 val gaussian = exp(-(dist * dist) / (2f * sigmaPx * sigmaPx))
-                val xDisplacement = -maxWavePx * gaussian * waveFactor
+                val xDisplacement = directionSign * maxWavePx * gaussian * waveFactor
                 val letterScale = 1f + (0.42f * gaussian * waveFactor)
                 val isSelected = (isScrubbing && index == lastTriggeredIndex) ||
                     (!isScrubbing && letter == activeLetter)
@@ -198,7 +222,7 @@ fun AlphabetIndexRail(
                 Text(
                     text = letter.toString(),
                     style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 11.5.sp,
+                        fontSize = 11.sp,
                         fontWeight = if (isSelected || gaussian > 0.45f) FontWeight.Bold else FontWeight.Medium,
                         shadow = if (palette.isDark) {
                             Shadow(
@@ -214,7 +238,7 @@ fun AlphabetIndexRail(
                         palette.wallpaperOverlayText
                     } else {
                         palette.wallpaperOverlayText.copy(
-                            alpha = (0.45f + 0.55f * gaussian * waveFactor).coerceAtMost(1f)
+                            alpha = (0.48f + 0.52f * gaussian * waveFactor).coerceAtMost(1f)
                         )
                     },
                     modifier = Modifier
@@ -227,31 +251,5 @@ fun AlphabetIndexRail(
                 )
             }
         }
-    }
-}
-
-private fun triggerTickVibration(context: Context, view: android.view.View) {
-    val vibrated = runCatching {
-        val vibrator: Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val manager = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
-            manager?.defaultVibrator
-        } else {
-            @Suppress("DEPRECATION")
-            context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
-        }
-        if (vibrator?.hasVibrator() == true) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                vibrator.vibrate(VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK))
-            } else {
-                vibrator.vibrate(VibrationEffect.createOneShot(10L, 80))
-            }
-            true
-        } else {
-            false
-        }
-    }.getOrDefault(false)
-
-    if (!vibrated) {
-        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
     }
 }
