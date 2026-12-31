@@ -97,8 +97,9 @@ class LauncherPreferences(private val context: Context) {
 
     suspend fun applyFullTheme(preset: GlassThemePreset) {
         update { current ->
+            val base = current.copy(customWallpaperPath = null)
             when (preset) {
-                GlassThemePreset.OBSIDIAN_MONO -> current.copy(
+                GlassThemePreset.OBSIDIAN_MONO -> base.copy(
                     themePreset = preset,
                     useThemeBackdrop = true,
                     clockStyle = ClockStyle.SPLIT_DAY,
@@ -108,7 +109,7 @@ class LauncherPreferences(private val context: Context) {
                     surfaceEffect = SurfaceEffect.GLASSMORPHISM,
                     frostOpacity = 0.25f
                 )
-                GlassThemePreset.SAKURA_INK -> current.copy(
+                GlassThemePreset.SAKURA_INK -> base.copy(
                     themePreset = preset,
                     useThemeBackdrop = true,
                     clockStyle = ClockStyle.MINIMAL_CLASSIC,
@@ -118,7 +119,7 @@ class LauncherPreferences(private val context: Context) {
                     surfaceEffect = SurfaceEffect.NEUMORPHISM,
                     frostOpacity = 0.32f
                 )
-                GlassThemePreset.SUNSET_STREET -> current.copy(
+                GlassThemePreset.SUNSET_STREET -> base.copy(
                     themePreset = preset,
                     useThemeBackdrop = true,
                     clockStyle = ClockStyle.CHUNKY_RETRO,
@@ -128,7 +129,7 @@ class LauncherPreferences(private val context: Context) {
                     surfaceEffect = SurfaceEffect.GLASSMORPHISM,
                     frostOpacity = 0.30f
                 )
-                GlassThemePreset.COBALT_WAVE -> current.copy(
+                GlassThemePreset.COBALT_WAVE -> base.copy(
                     themePreset = preset,
                     useThemeBackdrop = true,
                     clockStyle = ClockStyle.STACKED_ARCH,
@@ -138,7 +139,7 @@ class LauncherPreferences(private val context: Context) {
                     surfaceEffect = SurfaceEffect.LIQUID_GLASS,
                     frostOpacity = 0.28f
                 )
-                GlassThemePreset.PAPER_MINIMAL -> current.copy(
+                GlassThemePreset.PAPER_MINIMAL -> base.copy(
                     themePreset = preset,
                     useThemeBackdrop = true,
                     clockStyle = ClockStyle.SPLIT_DAY,

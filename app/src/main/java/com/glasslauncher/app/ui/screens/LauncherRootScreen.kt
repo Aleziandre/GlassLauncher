@@ -30,6 +30,8 @@ import com.glasslauncher.app.data.InstalledApp
 import com.glasslauncher.app.ui.components.AppContextDialog
 import com.glasslauncher.app.ui.components.FrostSettingsPopover
 import com.glasslauncher.app.ui.components.SearchOverlay
+import com.glasslauncher.app.ui.components.SettingsCategory
+import com.glasslauncher.app.ui.components.TopAreaOptionsDialog
 import com.glasslauncher.app.ui.theme.GlassLauncherTheme
 import com.glasslauncher.app.ui.theme.ThemeBackdrop
 import com.glasslauncher.app.viewmodel.LauncherViewModel
@@ -41,9 +43,19 @@ fun LauncherRootScreen(
     viewModel: LauncherViewModel,
     appWidgetHost: AppWidgetHost,
     appWidgetManager: AppWidgetManager,
+    hasOverlayPermission: Boolean,
+    hasWriteSettingsPermission: Boolean,
     backupStatusMessage: String?,
     onPickSystemWidget: () -> Unit,
     onRemoveSystemWidget: (Int) -> Unit,
+    onPickWallpaperImage: () -> Unit,
+    onOpenSystemWallpaperPicker: () -> Unit,
+    onClearCustomWallpaper: () -> Unit,
+    onToggleFloatingBubble: (Boolean) -> Unit,
+    onUpdateFloatingBubbleOpacity: (Float) -> Unit,
+    onOpenSelfAppInfo: () -> Unit,
+    onOpenOverlaySettings: () -> Unit,
+    onOpenWriteSettings: () -> Unit,
     onRequestCalendarPermission: () -> Unit,
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit
@@ -52,15 +64,13 @@ fun LauncherRootScreen(
     val settings = uiState.settings
     val reducedMotion = settings.reducedMotion
 
-    // 3-pane horizontal swipe layout:
-    // Page 0: Movable 4-Column Widgets Grid
-    // Page 1: Minimal Monochrome Home (default)
-    // Page 2: Notes & Tasks with focus fade-away
     val pagerState = rememberPagerState(initialPage = 1, pageCount = { 3 })
     val scope = rememberCoroutineScope()
 
     var showThemeStudio by remember { mutableStateOf(false) }
     var showCustomizeStudio by remember { mutableStateOf(false) }
+    var settingsStartCategory by remember { mutableStateOf(SettingsCategory.APPEARANCE) }
+    var showTopAreaOptions by remember { mutableStateOf(false) }
     var showSearchOverlay by remember { mutableStateOf(false) }
     var selectedContextApp by remember { mutableStateOf<InstalledApp?>(null) }
     var lastContextApp by remember { mutableStateOf<InstalledApp?>(null) }
@@ -68,10 +78,10 @@ fun LauncherRootScreen(
         lastContextApp = selectedContextApp
     }
 
-    val isOverlayOpen = showThemeStudio || showCustomizeStudio || showSearchOverlay || selectedContextApp != null
+    val isOverlayOpen = showThemeStudio || showCustomizeStudio || showTopAreaOptions ||
+        showSearchOverlay || selectedContextApp != null
     val fadeDur = if (reducedMotion) 60 else 250
 
-    // Smoothly fade away the background when an overlay opens (respects Reduced Motion)
     val backgroundAlpha by animateFloatAsState(
         targetValue = if (isOverlayOpen) 0f else 1f,
         animationSpec = tween(durationMillis = fadeDur, easing = FastOutSlowInEasing),
@@ -86,6 +96,7 @@ fun LauncherRootScreen(
     BackHandler(enabled = true) {
         when {
             selectedContextApp != null -> selectedContextApp = null
+            showTopAreaOptions -> showTopAreaOptions = false
             showSearchOverlay -> showSearchOverlay = false
             showCustomizeStudio -> showCustomizeStudio = false
             showThemeStudio -> showThemeStudio = false
@@ -103,6 +114,8 @@ fun LauncherRootScreen(
             ThemeBackdrop(
                 preset = settings.themePreset,
                 useThemeBackdrop = settings.useThemeBackdrop,
+                customWallpaperPath = settings.customWallpaperPath,
+                wallpaperDim = settings.wallpaperDim,
                 modifier = Modifier.fillMaxSize()
             )
 
@@ -146,7 +159,10 @@ fun LauncherRootScreen(
                         onMediaPrev = viewModel::mediaSkipPrevious,
                         onMediaTogglePlayPause = viewModel::mediaTogglePlayPause,
                         onMediaNext = viewModel::mediaSkipNext,
-                        onOpenNotificationAccess = viewModel::openNotificationSettings,
+                        onOpenNotificationAccess = {
+                            settingsStartCategory = SettingsCategory.PERMISSIONS
+                            showCustomizeStudio = true
+                        },
                         onBackToApps = { scope.launch { pagerState.animateScrollToPage(1) } },
                         modifier = pageModifier
                     )
@@ -154,10 +170,21 @@ fun LauncherRootScreen(
                     1 -> HomePanel(
                         uiState = uiState,
                         onOpenThemeGallery = { showThemeStudio = true },
-                        onOpenCustomize = { showCustomizeStudio = true },
+                        onOpenCustomize = {
+                            settingsStartCategory = SettingsCategory.APPEARANCE
+                            showCustomizeStudio = true
+                        },
+                        onOpenTopOptions = { showTopAreaOptions = true },
                         onOpenSearch = { showSearchOverlay = true },
+                        onPickWallpaper = onPickWallpaperImage,
+                        onToggleFloatingBubble = {
+                            onToggleFloatingBubble(!settings.floatingBubbleEnabled)
+                        },
                         onRequestCalendarPermission = onRequestCalendarPermission,
-                        onOpenNotificationAccess = viewModel::openNotificationSettings,
+                        onOpenNotificationAccess = {
+                            settingsStartCategory = SettingsCategory.PERMISSIONS
+                            showCustomizeStudio = true
+                        },
                         onMediaPrev = viewModel::mediaSkipPrevious,
                         onMediaTogglePlayPause = viewModel::mediaTogglePlayPause,
                         onMediaNext = viewModel::mediaSkipNext,
@@ -182,6 +209,31 @@ fun LauncherRootScreen(
                 }
             }
 
+            // Top-Area Press & Hold Home Options Sheet
+            AnimatedVisibility(
+                visible = showTopAreaOptions,
+                enter = if (reducedMotion) fadeIn(tween(80)) else fadeIn(tween(220)) + scaleIn(tween(260, easing = FastOutSlowInEasing), initialScale = 0.93f),
+                exit = if (reducedMotion) fadeOut(tween(80)) else fadeOut(tween(160)) + scaleOut(tween(180), targetScale = 0.95f)
+            ) {
+                TopAreaOptionsDialog(
+                    floatingBubbleEnabled = settings.floatingBubbleEnabled,
+                    hasCustomWallpaper = !settings.customWallpaperPath.isNullOrBlank(),
+                    onDismiss = { showTopAreaOptions = false },
+                    onPickWallpaperImage = onPickWallpaperImage,
+                    onOpenSystemWallpaperPicker = onOpenSystemWallpaperPicker,
+                    onClearCustomWallpaper = onClearCustomWallpaper,
+                    onOpenThemeStudio = { showThemeStudio = true },
+                    onOpenSettings = {
+                        settingsStartCategory = SettingsCategory.APPEARANCE
+                        showCustomizeStudio = true
+                    },
+                    onToggleFloatingBubble = {
+                        onToggleFloatingBubble(!settings.floatingBubbleEnabled)
+                    },
+                    onOpenWidgets = { scope.launch { pagerState.animateScrollToPage(0) } }
+                )
+            }
+
             // Full-Screen Theme Studio Gallery Carousel
             AnimatedVisibility(
                 visible = showThemeStudio,
@@ -193,13 +245,14 @@ fun LauncherRootScreen(
                     onApplyTheme = viewModel::applyFullTheme,
                     onOpenCustomize = {
                         showThemeStudio = false
+                        settingsStartCategory = SettingsCategory.APPEARANCE
                         showCustomizeStudio = true
                     },
                     onClose = { showThemeStudio = false }
                 )
             }
 
-            // Unified Smart Search Overlay (Apps + Notes + Tasks + Recent + Quick Capture)
+            // Unified Smart Search Overlay
             AnimatedVisibility(
                 visible = showSearchOverlay,
                 enter = if (reducedMotion) fadeIn(tween(80)) else fadeIn(tween(200)) + slideInVertically(tween(260, easing = FastOutSlowInEasing)) { -it / 4 },
@@ -225,7 +278,7 @@ fun LauncherRootScreen(
                 )
             }
 
-            // Detailed Customize Studio
+            // Categorized Settings Studio
             AnimatedVisibility(
                 visible = showCustomizeStudio,
                 enter = if (reducedMotion) fadeIn(tween(80)) else fadeIn(tween(220)) + scaleIn(tween(260, easing = FastOutSlowInEasing), initialScale = 0.92f),
@@ -236,14 +289,25 @@ fun LauncherRootScreen(
                     hiddenApps = uiState.hiddenApps,
                     hasNotificationAccess = uiState.hasNotificationAccess,
                     hasCalendarPermission = uiState.hasCalendarPermission,
+                    hasOverlayPermission = hasOverlayPermission,
+                    hasWriteSettingsPermission = hasWriteSettingsPermission,
                     backupStatusMessage = backupStatusMessage,
+                    initialCategory = settingsStartCategory,
                     onDismiss = { showCustomizeStudio = false },
                     onOpenThemeGallery = { showThemeStudio = true },
+                    onPickWallpaperImage = onPickWallpaperImage,
+                    onOpenSystemWallpaperPicker = onOpenSystemWallpaperPicker,
+                    onClearCustomWallpaper = onClearCustomWallpaper,
+                    onToggleFloatingBubble = onToggleFloatingBubble,
+                    onUpdateFloatingBubbleOpacity = onUpdateFloatingBubbleOpacity,
                     onUpdateSettings = viewModel::updateSettings,
                     onCreateFolder = { name -> viewModel.createFolder(name) },
                     onDeleteFolder = viewModel::deleteFolder,
                     onUnhideApp = viewModel::toggleHidden,
+                    onOpenSelfAppInfo = onOpenSelfAppInfo,
                     onOpenNotificationSettings = viewModel::openNotificationSettings,
+                    onOpenOverlaySettings = onOpenOverlaySettings,
+                    onOpenWriteSettings = onOpenWriteSettings,
                     onRequestCalendarPermission = onRequestCalendarPermission,
                     onExportBackup = onExportBackup,
                     onImportBackup = onImportBackup
@@ -275,7 +339,10 @@ fun LauncherRootScreen(
                         onHideApp = { viewModel.toggleHidden(app.packageName) },
                         onOpenAppInfo = { viewModel.openAppInfo(app.packageName) },
                         onUninstall = { viewModel.requestUninstall(app.packageName) },
-                        onGrantNotificationAccess = viewModel::openNotificationSettings
+                        onGrantNotificationAccess = {
+                            settingsStartCategory = SettingsCategory.PERMISSIONS
+                            showCustomizeStudio = true
+                        }
                     )
                 }
             }

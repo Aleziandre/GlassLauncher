@@ -8,8 +8,10 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -20,11 +22,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
+import com.glasslauncher.app.service.FloatingBubbleService
 import com.glasslauncher.app.ui.screens.LauncherRootScreen
 import com.glasslauncher.app.viewmodel.LauncherViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 class MainActivity : ComponentActivity() {
 
@@ -33,7 +37,11 @@ class MainActivity : ComponentActivity() {
     private lateinit var appWidgetManager: AppWidgetManager
     private lateinit var appWidgetHost: AppWidgetHost
     private var pendingWidgetId: Int = AppWidgetManager.INVALID_APPWIDGET_ID
+
     private var backupStatusMessage by mutableStateOf<String?>(null)
+    private var hasOverlayPermission by mutableStateOf(false)
+    private var hasWriteSettingsPermission by mutableStateOf(false)
+    private var pendingStartBubbleAfterOverlayGrant = false
 
     private val packageChangeReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -45,6 +53,33 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.RequestPermission()
     ) {
         viewModel.refreshCalendarEvent()
+    }
+
+    private val pickWallpaperLauncher = registerForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri == null) return@registerForActivityResult
+        lifecycleScope.launch {
+            val savedPath = withContext(Dispatchers.IO) {
+                runCatching {
+                    // Remove previous custom wallpaper files to keep storage tidy
+                    filesDir.listFiles()?.filter { it.name.startsWith("custom_wallpaper_") }
+                        ?.forEach { it.delete() }
+                    val outFile = File(filesDir, "custom_wallpaper_${System.currentTimeMillis()}.jpg")
+                    contentResolver.openInputStream(uri)?.use { input ->
+                        outFile.outputStream().use { output ->
+                            input.copyTo(output)
+                        }
+                    } ?: return@runCatching null
+                    outFile.absolutePath
+                }.getOrNull()
+            }
+            if (savedPath != null) {
+                viewModel.updateSettings {
+                    it.copy(customWallpaperPath = savedPath, useThemeBackdrop = false)
+                }
+            }
+        }
     }
 
     private val exportBackupLauncher = registerForActivityResult(
@@ -140,6 +175,7 @@ class MainActivity : ComponentActivity() {
 
         appWidgetManager = AppWidgetManager.getInstance(this)
         appWidgetHost = AppWidgetHost(this, APPWIDGET_HOST_ID)
+        refreshSystemSpecialPermissions()
 
         val pkgFilter = IntentFilter().apply {
             addAction(Intent.ACTION_PACKAGE_ADDED)
@@ -160,9 +196,19 @@ class MainActivity : ComponentActivity() {
                 viewModel = viewModel,
                 appWidgetHost = appWidgetHost,
                 appWidgetManager = appWidgetManager,
+                hasOverlayPermission = hasOverlayPermission,
+                hasWriteSettingsPermission = hasWriteSettingsPermission,
                 backupStatusMessage = backupStatusMessage,
                 onPickSystemWidget = ::launchWidgetPicker,
                 onRemoveSystemWidget = ::removeHostedWidget,
+                onPickWallpaperImage = { pickWallpaperLauncher.launch("image/*") },
+                onOpenSystemWallpaperPicker = ::openSystemWallpaperPicker,
+                onClearCustomWallpaper = ::clearCustomWallpaper,
+                onToggleFloatingBubble = ::toggleFloatingBubble,
+                onUpdateFloatingBubbleOpacity = ::updateFloatingBubbleOpacity,
+                onOpenSelfAppInfo = ::openSelfAppInfo,
+                onOpenOverlaySettings = ::openOverlaySettings,
+                onOpenWriteSettings = ::openWriteSettings,
                 onRequestCalendarPermission = {
                     calendarPermissionLauncher.launch(Manifest.permission.READ_CALENDAR)
                 },
@@ -185,8 +231,19 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        refreshSystemSpecialPermissions()
         viewModel.refreshPermissionsAndLiveInfo()
         viewModel.refreshApps()
+
+        if (pendingStartBubbleAfterOverlayGrant && hasOverlayPermission) {
+            pendingStartBubbleAfterOverlayGrant = false
+            toggleFloatingBubble(true)
+        } else if (viewModel.uiState.value.settings.floatingBubbleEnabled && !FloatingBubbleService.isRunning) {
+            if (hasOverlayPermission) {
+                // Keep toggle synced if user hid the bubble from its notification/panel
+                viewModel.updateSettings { it.copy(floatingBubbleEnabled = false) }
+            }
+        }
     }
 
     override fun onStop() {
@@ -197,6 +254,73 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         super.onDestroy()
         runCatching { unregisterReceiver(packageChangeReceiver) }
+    }
+
+    private fun refreshSystemSpecialPermissions() {
+        hasOverlayPermission = Settings.canDrawOverlays(this)
+        hasWriteSettingsPermission = Settings.System.canWrite(this)
+    }
+
+    private fun toggleFloatingBubble(enable: Boolean) {
+        if (enable) {
+            if (!Settings.canDrawOverlays(this)) {
+                pendingStartBubbleAfterOverlayGrant = true
+                openOverlaySettings()
+                return
+            }
+            val opacity = viewModel.uiState.value.settings.floatingBubbleOpacity
+            FloatingBubbleService.start(this, opacity)
+            viewModel.updateSettings { it.copy(floatingBubbleEnabled = true) }
+        } else {
+            FloatingBubbleService.stop(this)
+            viewModel.updateSettings { it.copy(floatingBubbleEnabled = false) }
+        }
+    }
+
+    private fun updateFloatingBubbleOpacity(opacity: Float) {
+        viewModel.updateSettings { it.copy(floatingBubbleOpacity = opacity) }
+        if (FloatingBubbleService.isRunning && Settings.canDrawOverlays(this)) {
+            FloatingBubbleService.start(this, opacity)
+        }
+    }
+
+    private fun openSystemWallpaperPicker() {
+        val intent = Intent(Intent.ACTION_SET_WALLPAPER)
+        runCatching {
+            startActivity(Intent.createChooser(intent, "Choose Wallpaper"))
+        }
+    }
+
+    private fun clearCustomWallpaper() {
+        lifecycleScope.launch(Dispatchers.IO) {
+            filesDir.listFiles()?.filter { it.name.startsWith("custom_wallpaper_") }
+                ?.forEach { it.delete() }
+        }
+        viewModel.updateSettings { it.copy(customWallpaperPath = null) }
+    }
+
+    private fun openSelfAppInfo() {
+        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.fromParts("package", packageName, null)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        startActivity(intent)
+    }
+
+    private fun openOverlaySettings() {
+        val intent = Intent(
+            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            Uri.parse("package:$packageName")
+        ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+        startActivity(intent)
+    }
+
+    private fun openWriteSettings() {
+        val intent = Intent(
+            Settings.ACTION_MANAGE_WRITE_SETTINGS,
+            Uri.parse("package:$packageName")
+        ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+        startActivity(intent)
     }
 
     private fun launchWidgetPicker() {

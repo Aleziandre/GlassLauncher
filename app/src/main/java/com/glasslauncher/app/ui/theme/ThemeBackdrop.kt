@@ -1,29 +1,71 @@
 package com.glasslauncher.app.ui.theme
 
+import android.graphics.BitmapFactory
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
 import com.glasslauncher.app.data.GlassThemePreset
+import java.io.File
 
 /**
- * Renders the full-bleed signature artistic canvas for each Theme Studio preset,
- * or remains fully transparent when the user chooses to use their live Android wallpaper.
+ * Renders either:
+ * 1. The user's picked custom wallpaper photo (with adjustable dim scrim), OR
+ * 2. The signature artistic canvas for the active Theme Studio preset, OR
+ * 3. Completely transparent so the live Android system wallpaper shines through.
  */
 @Composable
 fun ThemeBackdrop(
     preset: GlassThemePreset,
     useThemeBackdrop: Boolean,
+    customWallpaperPath: String? = null,
+    wallpaperDim: Float = 0.28f,
     modifier: Modifier = Modifier
 ) {
+    // 1. User-picked custom wallpaper image takes priority when set
+    if (!customWallpaperPath.isNullOrBlank()) {
+        val imageBitmap = remember(customWallpaperPath) {
+            runCatching {
+                val file = File(customWallpaperPath)
+                if (file.exists()) {
+                    BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap()
+                } else {
+                    null
+                }
+            }.getOrNull()
+        }
+        if (imageBitmap != null) {
+            Box(modifier = modifier.fillMaxSize()) {
+                Image(
+                    bitmap = imageBitmap,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+                if (wallpaperDim > 0.01f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = wallpaperDim.coerceIn(0f, 0.80f)))
+                    )
+                }
+            }
+            return
+        }
+    }
+
     if (!useThemeBackdrop || preset == GlassThemePreset.WALLPAPER_GLASS) {
         return
     }

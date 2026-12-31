@@ -35,12 +35,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.BubbleChart
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.Wallpaper
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -60,6 +62,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -68,6 +71,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -96,13 +100,21 @@ import com.glasslauncher.app.viewmodel.LauncherUiState
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
+private sealed class AppListItem {
+    data class SectionHeader(val letter: Char) : AppListItem()
+    data class AppRow(val app: InstalledApp, val letter: Char) : AppListItem()
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun HomePanel(
     uiState: LauncherUiState,
     onOpenThemeGallery: () -> Unit,
     onOpenCustomize: () -> Unit,
+    onOpenTopOptions: () -> Unit,
     onOpenSearch: () -> Unit,
+    onPickWallpaper: () -> Unit,
+    onToggleFloatingBubble: () -> Unit,
     onRequestCalendarPermission: () -> Unit,
     onOpenNotificationAccess: () -> Unit,
     onMediaPrev: () -> Unit,
@@ -139,7 +151,7 @@ fun HomePanel(
         }
     }
 
-    // Customizable swipe-down-from-top gesture (Open Search OR Notification Shade)
+    // Customizable swipe-down-from-top gesture
     var pullDownDistance by remember { mutableFloatStateOf(0f) }
     val swipeDownConnection = remember(listState, settings.swipeDownAction, settings.hapticStrength) {
         object : NestedScrollConnection {
@@ -175,53 +187,77 @@ fun HomePanel(
         }
     }
 
-    // Build ★ (Favorites) + A-Z index mapping
-    val indexLetters = remember(uiState.visibleApps, uiState.favoriteApps) {
-        val appLetters = uiState.visibleApps
-            .mapNotNull { it.label.firstOrNull()?.uppercaseChar() }
-            .map { if (it in 'A'..'Z') it else '#' }
-            .distinct()
-        if (uiState.favoriteApps.isNotEmpty() || settings.folders.isNotEmpty()) {
-            listOf('★') + appLetters
-        } else {
-            appLetters
+    // Build flattened All Apps list with inline Letter Section Headers before the first app of each letter
+    val flattenedAppItems: List<AppListItem> = remember(uiState.visibleApps, settings.showAppSectionHeaders) {
+        val result = mutableListOf<AppListItem>()
+        var lastLetter: Char? = null
+        uiState.visibleApps.forEach { app ->
+            val letter = app.label.firstOrNull()?.uppercaseChar()?.let {
+                if (it in 'A'..'Z') it else '#'
+            } ?: '#'
+            if (settings.showAppSectionHeaders && letter != lastLetter) {
+                result.add(AppListItem.SectionHeader(letter))
+                lastLetter = letter
+            }
+            result.add(AppListItem.AppRow(app, letter))
         }
+        result
+    }
+
+    val hasPinnedTop = uiState.favoriteApps.isNotEmpty() || settings.folders.isNotEmpty()
+    val allAppsStartIndex = remember(uiState.favoriteApps.size, settings.folders.size) {
+        1 + settings.folders.size + uiState.favoriteApps.size + (if (hasPinnedTop) 1 else 0)
+    }
+
+    // Exact mapping from each letter to its LazyColumn index (points directly to the letter header!)
+    val letterToLazyIndex: Map<Char, Int> = remember(flattenedAppItems, allAppsStartIndex) {
+        val map = LinkedHashMap<Char, Int>()
+        flattenedAppItems.forEachIndexed { idx, item ->
+            val ch = when (item) {
+                is AppListItem.SectionHeader -> item.letter
+                is AppListItem.AppRow -> item.letter
+            }
+            if (ch !in map) {
+                map[ch] = allAppsStartIndex + idx
+            }
+        }
+        map
+    }
+
+    val indexLetters = remember(letterToLazyIndex, hasPinnedTop) {
+        val letters = letterToLazyIndex.keys.toList()
+        if (hasPinnedTop) listOf('★') + letters else letters
     }
 
     var scrubbedLetter by remember { mutableStateOf<Char?>(null) }
 
-    val hasPinnedTop = uiState.favoriteApps.isNotEmpty() || settings.folders.isNotEmpty()
-    val allAppsStartIndex = remember(uiState.favoriteApps.size, settings.folders.size) {
-        // item 0 = clock_zone
-        // folders = settings.folders.size
-        // favorites = uiState.favoriteApps.size
-        // divider = 1 if hasPinnedTop else 0
-        1 + settings.folders.size + uiState.favoriteApps.size + (if (hasPinnedTop) 1 else 0)
-    }
-
-    val activeLetter by remember(uiState.visibleApps, allAppsStartIndex, hasPinnedTop) {
+    val activeLetter by remember(flattenedAppItems, allAppsStartIndex, hasPinnedTop) {
         derivedStateOf {
             if (listState.firstVisibleItemIndex < allAppsStartIndex && hasPinnedTop) {
                 '★'
             } else {
-                val firstIdx = (listState.firstVisibleItemIndex - allAppsStartIndex).coerceAtLeast(0)
-                uiState.visibleApps.getOrNull(firstIdx)?.label?.firstOrNull()?.uppercaseChar()
-                    ?.let { if (it in 'A'..'Z') it else '#' }
+                val relIdx = (listState.firstVisibleItemIndex - allAppsStartIndex).coerceAtLeast(0)
+                when (val item = flattenedAppItems.getOrNull(relIdx)) {
+                    is AppListItem.SectionHeader -> item.letter
+                    is AppListItem.AppRow -> item.letter
+                    null -> null
+                }
             }
         }
     }
 
+    val isUsingPhotoOrWallpaper = !settings.customWallpaperPath.isNullOrBlank() || !settings.useThemeBackdrop
     val rowContainerAlpha = when {
         settings.contrastProtection -> if (palette.isDark) 0.44f else 0.62f
-        !settings.useThemeBackdrop -> when (surfaceEffect) {
+        isUsingPhotoOrWallpaper -> when (surfaceEffect) {
             SurfaceEffect.PURE_CLEAR -> 0f
             SurfaceEffect.FULL_FROST -> (frostOpacity + 0.35f).coerceAtMost(0.85f)
-            else -> (frostOpacity * 0.65f).coerceIn(0f, 0.60f)
+            else -> (frostOpacity * 0.55f).coerceIn(0f, 0.55f)
         }
         else -> 0f
     }
 
-    val textShadow = if (settings.contrastProtection || (!settings.useThemeBackdrop && palette.isDark)) {
+    val textShadow = if (settings.contrastProtection || (isUsingPhotoOrWallpaper && palette.isDark)) {
         Shadow(
             color = Color.Black.copy(alpha = 0.65f),
             offset = Offset(0f, 1.5f),
@@ -239,8 +275,7 @@ fun HomePanel(
             .fillMaxSize()
             .nestedScroll(swipeDownConnection)
     ) {
-        // Smart contrast scrim behind full Home when contrast protection is enabled over busy wallpapers
-        if (settings.contrastProtection && !settings.useThemeBackdrop) {
+        if (settings.contrastProtection && isUsingPhotoOrWallpaper) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -268,9 +303,9 @@ fun HomePanel(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding(),
-            contentPadding = PaddingValues(bottom = 84.dp)
+            contentPadding = PaddingValues(bottom = 88.dp)
         ) {
-            // 1. TOP BREATHING SPACE + CUSTOM CLOCK + CALENDAR NEXT-UP + INLINE NOW PLAYING
+            // 1. INTERACTIVE TOP BREATHING SPACE (Tap & Hold for Home Options, Tap Shortcuts, Double-Tap)
             item(key = "clock_zone") {
                 Box(
                     modifier = Modifier
@@ -278,6 +313,10 @@ fun HomePanel(
                         .height(topZoneHeight)
                         .combinedClickable(
                             onClick = {},
+                            onLongClick = {
+                                triggerLauncherHaptic(context, view, settings.hapticStrength, isHeavy = true)
+                                onOpenTopOptions()
+                            },
                             onDoubleClick = {
                                 if (settings.doubleTapAction != QuickActionType.NONE) {
                                     triggerLauncherHaptic(context, view, settings.hapticStrength)
@@ -285,9 +324,9 @@ fun HomePanel(
                                 }
                             }
                         )
-                        .padding(horizontal = 26.dp)
+                        .padding(horizontal = 24.dp)
                 ) {
-                    // Top-right minimalist Sparkle icon (tap = Theme Studio Gallery, hold = Customize Studio)
+                    // Top-corner minimalist Sparkle button (tap = Theme Studio, hold = Settings)
                     Box(
                         modifier = Modifier
                             .align(if (settings.leftHandedMode) Alignment.TopStart else Alignment.TopEnd)
@@ -311,12 +350,12 @@ fun HomePanel(
                         )
                     }
 
-                    // Bottom-anchored Clock + Calendar Next-Up + Inline Media Controls
+                    // Bottom-aligned Clock + Calendar + Media + Tap Shortcuts inside the Top Area
                     Column(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
-                            .padding(bottom = 18.dp),
+                            .padding(bottom = 14.dp),
                         horizontalAlignment = when (settings.clockAlignment) {
                             AppAlignment.LEFT -> Alignment.Start
                             AppAlignment.CENTER -> Alignment.CenterHorizontally
@@ -332,7 +371,7 @@ fun HomePanel(
                                     onClick = onOpenCustomize,
                                     onLongClick = {
                                         triggerLauncherHaptic(context, view, settings.hapticStrength, isHeavy = true)
-                                        onOpenThemeGallery()
+                                        onOpenTopOptions()
                                     }
                                 )
                                 .padding(vertical = 4.dp)
@@ -347,7 +386,6 @@ fun HomePanel(
                             )
                         }
 
-                        // Next Calendar Event subtle line right beneath clock
                         if (settings.showNextCalendarEvent) {
                             val event = uiState.nextCalendarEvent
                             if (event != null) {
@@ -396,7 +434,6 @@ fun HomePanel(
                             }
                         }
 
-                        // Inline Live Now Playing bar on Home when audio is active
                         if (settings.showMediaOnHome && uiState.mediaPlayback != null) {
                             MediaControlWidget(
                                 media = uiState.mediaPlayback,
@@ -406,10 +443,48 @@ fun HomePanel(
                                 onTogglePlayPause = onMediaTogglePlayPause,
                                 onNext = onMediaNext,
                                 onRequestAccess = onOpenNotificationAccess,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+
+                        // Subtle Tap Shortcuts bar inside the top area (Hold top area for full Home Options)
+                        if (settings.showTopShortcuts) {
+                            Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(top = 2.dp)
-                            )
+                                    .padding(top = 4.dp),
+                                horizontalArrangement = when (settings.clockAlignment) {
+                                    AppAlignment.LEFT -> Arrangement.spacedBy(8.dp, Alignment.Start)
+                                    AppAlignment.CENTER -> Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
+                                    AppAlignment.RIGHT -> Arrangement.spacedBy(8.dp, Alignment.End)
+                                },
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                TopShortcutChip(
+                                    icon = Icons.Outlined.Search,
+                                    label = "Search",
+                                    active = false,
+                                    onClick = onOpenSearch
+                                )
+                                TopShortcutChip(
+                                    icon = Icons.Outlined.Wallpaper,
+                                    label = "Wallpaper",
+                                    active = false,
+                                    onClick = onPickWallpaper
+                                )
+                                TopShortcutChip(
+                                    icon = Icons.Outlined.BubbleChart,
+                                    label = "Bubble",
+                                    active = settings.floatingBubbleEnabled,
+                                    onClick = onToggleFloatingBubble
+                                )
+                                TopShortcutChip(
+                                    icon = Icons.Outlined.Tune,
+                                    label = "Settings",
+                                    active = false,
+                                    onClick = onOpenCustomize
+                                )
+                            }
                         }
                     }
                 }
@@ -443,7 +518,7 @@ fun HomePanel(
                 )
             }
 
-            // 3. PINNED FAVORITES (with Niagara-style Inline Notification Previews & Swipe-to-Dismiss)
+            // 3. PINNED FAVORITES
             itemsIndexed(
                 items = uiState.favoriteApps,
                 key = { _, app -> "fav_${app.packageName}" }
@@ -474,7 +549,6 @@ fun HomePanel(
                 )
             }
 
-            // Subtle hairline divider separating Pinned Folders/Favorites from All Apps
             if (hasPinnedTop) {
                 item(key = "fav_divider") {
                     Box(
@@ -487,35 +561,55 @@ fun HomePanel(
                 }
             }
 
-            // 4. ALPHABETICAL ALL APPS LIST
+            // 4. ALPHABETICAL ALL APPS WITH LETTER SECTION HEADERS BEFORE FIRST APP OF EACH LETTER
             itemsIndexed(
-                items = uiState.visibleApps,
-                key = { _, app -> "app_${app.packageName}_${app.activityName}" }
-            ) { _, app ->
-                val notifications = uiState.notificationsByPackage[app.packageName].orEmpty()
-                MinimalAppRow(
-                    app = app,
-                    iconStyle = settings.iconStyle,
-                    iconSize = animatedIconSize,
-                    labelScale = settings.labelScale,
-                    rowVerticalPadding = settings.rowDensity.verticalPaddingDp.dp,
-                    startPadding = startPadding,
-                    endPadding = endPadding,
-                    alignment = settings.appAlignment,
-                    notifications = notifications,
-                    showInlinePreview = settings.showInlineNotifications,
-                    containerAlpha = rowContainerAlpha,
-                    textShadow = textShadow,
-                    onDismissNotification = {
-                        triggerLauncherHaptic(context, view, settings.hapticStrength)
-                        onDismissNotification(app.packageName)
-                    },
-                    onClick = { onLaunchApp(app) },
-                    onLongClick = {
-                        triggerLauncherHaptic(context, view, settings.hapticStrength, isHeavy = true)
-                        onLongPressApp(app)
+                items = flattenedAppItems,
+                key = { _, item ->
+                    when (item) {
+                        is AppListItem.SectionHeader -> "hdr_${item.letter}"
+                        is AppListItem.AppRow -> "app_${item.app.packageName}_${item.app.activityName}"
                     }
-                )
+                }
+            ) { _, item ->
+                when (item) {
+                    is AppListItem.SectionHeader -> {
+                        AlphabetSectionHeaderRow(
+                            letter = item.letter,
+                            alignment = settings.appAlignment,
+                            startPadding = startPadding,
+                            endPadding = endPadding,
+                            textShadow = textShadow
+                        )
+                    }
+
+                    is AppListItem.AppRow -> {
+                        val app = item.app
+                        val notifications = uiState.notificationsByPackage[app.packageName].orEmpty()
+                        MinimalAppRow(
+                            app = app,
+                            iconStyle = settings.iconStyle,
+                            iconSize = animatedIconSize,
+                            labelScale = settings.labelScale,
+                            rowVerticalPadding = settings.rowDensity.verticalPaddingDp.dp,
+                            startPadding = startPadding,
+                            endPadding = endPadding,
+                            alignment = settings.appAlignment,
+                            notifications = notifications,
+                            showInlinePreview = settings.showInlineNotifications,
+                            containerAlpha = rowContainerAlpha,
+                            textShadow = textShadow,
+                            onDismissNotification = {
+                                triggerLauncherHaptic(context, view, settings.hapticStrength)
+                                onDismissNotification(app.packageName)
+                            },
+                            onClick = { onLaunchApp(app) },
+                            onLongClick = {
+                                triggerLauncherHaptic(context, view, settings.hapticStrength, isHeavy = true)
+                                onLongPressApp(app)
+                            }
+                        )
+                    }
+                }
             }
 
             item(key = "bottom_nav_spacer") {
@@ -523,7 +617,7 @@ fun HomePanel(
             }
         }
 
-        // THUMB-ZONE Interactive Wave Alphabet Scrubber (anchored in lower thumb arc!)
+        // THUMB-ZONE Interactive Wave Alphabet Scrubber
         if (indexLetters.isNotEmpty()) {
             AlphabetIndexRail(
                 letters = indexLetters,
@@ -536,16 +630,8 @@ fun HomePanel(
                     if (letter == '★') {
                         scope.launch { listState.scrollToItem(0) }
                     } else {
-                        val targetIdx = uiState.visibleApps.indexOfFirst { app ->
-                            val ch = app.label.firstOrNull()?.uppercaseChar()?.let {
-                                if (it in 'A'..'Z') it else '#'
-                            } ?: '#'
-                            ch == letter
-                        }
-                        if (targetIdx >= 0) {
-                            scope.launch {
-                                listState.scrollToItem(allAppsStartIndex + targetIdx)
-                            }
+                        letterToLazyIndex[letter]?.let { targetIndex ->
+                            scope.launch { listState.scrollToItem(targetIndex) }
                         }
                     }
                 },
@@ -563,7 +649,7 @@ fun HomePanel(
             )
         }
 
-        // Reachable Bottom-Corner Quick Action Button (tucked right near the thumb!)
+        // Reachable Bottom-Corner Quick Action Button
         if (settings.bottomQuickAction != QuickActionType.NONE) {
             val quickIcon = when (settings.bottomQuickAction) {
                 QuickActionType.SEARCH -> Icons.Outlined.Search
@@ -571,7 +657,6 @@ fun HomePanel(
                 QuickActionType.CUSTOMIZE -> Icons.Outlined.Tune
                 QuickActionType.NONE -> Icons.Outlined.Search
             }
-            val quickLabel = settings.bottomQuickAction.displayName
             Box(
                 modifier = Modifier
                     .align(if (settings.leftHandedMode) Alignment.BottomStart else Alignment.BottomEnd)
@@ -599,14 +684,13 @@ fun HomePanel(
             ) {
                 Icon(
                     imageVector = quickIcon,
-                    contentDescription = quickLabel,
+                    contentDescription = settings.bottomQuickAction.displayName,
                     tint = palette.primaryTextOnCard,
                     modifier = Modifier.size(21.dp)
                 )
             }
         }
 
-        // Clean top section letter indicator while scrubbing
         scrubbedLetter?.let { letter ->
             Text(
                 text = if (letter == '★') "Favorites" else letter.toString(),
@@ -616,6 +700,85 @@ fun HomePanel(
                     .align(if (settings.leftHandedMode) Alignment.TopEnd else Alignment.TopStart)
                     .statusBarsPadding()
                     .padding(horizontal = 28.dp, vertical = 14.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun TopShortcutChip(
+    icon: ImageVector,
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit
+) {
+    val palette = LocalGlassPalette.current
+    val ink = palette.wallpaperOverlayText
+
+    Row(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(if (active) palette.accent else ink.copy(alpha = 0.10f))
+            .border(0.75.dp, ink.copy(alpha = if (active) 0.6f else 0.22f), CircleShape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = if (active) palette.onAccent else ink.copy(alpha = 0.88f),
+            modifier = Modifier.size(13.dp)
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+            color = if (active) palette.onAccent else ink.copy(alpha = 0.88f),
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+private fun AlphabetSectionHeaderRow(
+    letter: Char,
+    alignment: AppAlignment,
+    startPadding: Dp,
+    endPadding: Dp,
+    textShadow: Shadow
+) {
+    val palette = LocalGlassPalette.current
+    val ink = palette.wallpaperOverlayText
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = startPadding + 10.dp, end = endPadding + 12.dp, top = 14.dp, bottom = 4.dp)
+            .semantics { contentDescription = "Section $letter" },
+        horizontalArrangement = when (alignment) {
+            AppAlignment.LEFT -> Arrangement.Start
+            AppAlignment.CENTER -> Arrangement.Center
+            AppAlignment.RIGHT -> Arrangement.End
+        },
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = letter.toString(),
+            style = MaterialTheme.typography.titleMedium.copy(
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 1.sp,
+                shadow = textShadow
+            ),
+            color = ink.copy(alpha = 0.62f)
+        )
+        if (alignment == AppAlignment.LEFT) {
+            Spacer(modifier = Modifier.width(12.dp))
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(0.6.dp)
+                    .background(ink.copy(alpha = 0.14f))
             )
         }
     }
@@ -818,7 +981,6 @@ private fun MinimalAppRow(
                 }
             )
             .then(
-                // Swipe right on an app row with a notification to dismiss it cleanly
                 if (notifications.isNotEmpty() && showInlinePreview) {
                     Modifier.pointerInput(app.packageName, notifications.size) {
                         detectHorizontalDragGestures(
@@ -880,7 +1042,6 @@ private fun MinimalAppRow(
                     }
                 )
 
-                // Niagara-style quiet single-line inline notification preview
                 if (showInlinePreview && latestPreview != null) {
                     Text(
                         text = latestPreview,
