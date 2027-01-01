@@ -662,6 +662,23 @@ class FloatingBubbleService : Service() {
     }
 
     private fun showQuickControlsDial() {
+        val metrics = resources.displayMetrics
+        var anchorX = metrics.widthPixels - dp(39f).toFloat()
+        var anchorY = metrics.heightPixels * 0.52f
+        bubbleView?.let { bv ->
+            if (bv.isAttachedToWindow && bv.width > 0 && bv.height > 0) {
+                val loc = IntArray(2)
+                bv.getLocationOnScreen(loc)
+                anchorX = loc[0] + bv.width * 0.5f
+                anchorY = loc[1] + bv.height * 0.5f
+            } else {
+                bubbleParams?.let { bp ->
+                    anchorX = bp.x + dp(27f).toFloat()
+                    anchorY = bp.y + dp(27f).toFloat()
+                }
+            }
+        }
+
         removeRadialDial()
         removeQuickControls()
         isQuickControlsOpen = true
@@ -676,6 +693,8 @@ class FloatingBubbleService : Service() {
 
         val dial = RadialQuickControlsView(
             context = this,
+            rawAnchorX = anchorX,
+            rawAnchorY = anchorY,
             initialVolumeFraction = curVol.toFloat() / maxVol.toFloat(),
             initialBrightnessFraction = (curBright - 10f) / 245f,
             initialTorchOn = isTorchOn,
