@@ -17,6 +17,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.BubbleChart
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CreateNewFolder
@@ -64,6 +65,7 @@ fun AppContextDialog(
     hasNotificationAccess: Boolean,
     onDismiss: () -> Unit,
     onOpenApp: () -> Unit,
+    onOpenInFloatingBubble: () -> Unit,
     onLaunchShortcut: (com.glasslauncher.app.data.AppShortcutItem) -> Unit,
     onOpenDefaultHomeSettings: () -> Unit,
     onToggleFavorite: () -> Unit,
@@ -424,6 +426,17 @@ fun AppContextDialog(
                         }
                     )
                 }
+
+                ContextMenuRow(
+                    icon = Icons.Outlined.BubbleChart,
+                    label = "Open as Floating Bubble",
+                    iconTint = palette.accent,
+                    textColor = palette.primaryTextOnCard,
+                    onClick = {
+                        onDismiss()
+                        onOpenInFloatingBubble()
+                    }
+                )
 
                 ContextMenuRow(
                     icon = Icons.Outlined.PushPin,

@@ -195,6 +195,14 @@ data class DialShortcutItem(
 )
 
 @Serializable
+enum class AnimationStyle(val displayName: String, val subtitle: String) {
+    FLUID_SPRING("Fluid Spring", "Silky iOS & Material spring physics"),
+    SILKY_EASE("Silky Ease", "Ultra-smooth decelerated glide"),
+    SNAPPY("Snappy", "Crisp, quick transitions"),
+    MINIMAL("Minimal", "Subtle low-motion fades")
+}
+
+@Serializable
 data class WidgetGridPlacement(
     val widgetKey: String,
     val col: Int = 0,
@@ -245,6 +253,8 @@ data class LauncherSettings(
     val appSwipeLeftAction: AppSwipeAction = AppSwipeAction.NONE,
     val contrastProtection: Boolean = false,
     val reducedMotion: Boolean = false,
+    val animationStyle: AnimationStyle = AnimationStyle.FLUID_SPRING,
+    val animationSpeed: Float = 1.0f,
     val hapticStrength: HapticStrength = HapticStrength.CRISP,
     // Productivity & Smart Launcher
     val showInlineNotifications: Boolean = true,

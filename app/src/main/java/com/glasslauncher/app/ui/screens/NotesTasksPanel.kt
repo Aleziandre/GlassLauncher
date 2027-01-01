@@ -61,12 +61,14 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.glasslauncher.app.data.NoteItem
 import com.glasslauncher.app.data.TaskItem
 import com.glasslauncher.app.ui.theme.GlassSurface
 import com.glasslauncher.app.ui.theme.LocalFrostOpacity
 import com.glasslauncher.app.ui.theme.LocalGlassPalette
+import com.glasslauncher.app.ui.theme.LocalMotionConfig
 
 private enum class NotesTasksFocus {
     NONE,
@@ -78,6 +80,7 @@ private enum class NotesTasksFocus {
 fun NotesTasksPanel(
     tasks: List<TaskItem>,
     notes: List<NoteItem>,
+    alignedTopOffsetDp: Dp,
     onAddTask: (String) -> Unit,
     onToggleTask: (String) -> Unit,
     onDeleteTask: (String) -> Unit,
@@ -89,6 +92,7 @@ fun NotesTasksPanel(
 ) {
     val palette = LocalGlassPalette.current
     val frostOpacity = LocalFrostOpacity.current
+    val motion = LocalMotionConfig.current
     val focusManager = LocalFocusManager.current
     val cardOpacity = (frostOpacity + 0.48f).coerceAtMost(0.90f)
 
@@ -119,12 +123,12 @@ fun NotesTasksPanel(
             activeFocus == NotesTasksFocus.NOTES -> 0.08f
             else -> 1f
         },
-        animationSpec = tween(250, easing = FastOutSlowInEasing),
+        animationSpec = motion.floatSpec(260),
         label = "tasksFocusAlpha"
     )
     val tasksScale by animateFloatAsState(
         targetValue = if (activeFocus == NotesTasksFocus.NOTES || isNoteDialogOpen) 0.95f else 1f,
-        animationSpec = tween(260, easing = FastOutSlowInEasing),
+        animationSpec = motion.floatSpec(270),
         label = "tasksFocusScale"
     )
 
@@ -134,18 +138,18 @@ fun NotesTasksPanel(
             activeFocus == NotesTasksFocus.TASKS -> 0.08f
             else -> 1f
         },
-        animationSpec = tween(250, easing = FastOutSlowInEasing),
+        animationSpec = motion.floatSpec(260),
         label = "notesFocusAlpha"
     )
     val notesScale by animateFloatAsState(
         targetValue = if (activeFocus == NotesTasksFocus.TASKS || isNoteDialogOpen) 0.95f else 1f,
-        animationSpec = tween(260, easing = FastOutSlowInEasing),
+        animationSpec = motion.floatSpec(270),
         label = "notesFocusScale"
     )
 
     val headerAlpha by animateFloatAsState(
         targetValue = if (isNoteDialogOpen) 0f else 1f,
-        animationSpec = tween(220),
+        animationSpec = motion.floatSpec(220),
         label = "notesHeaderAlpha"
     )
 
@@ -159,93 +163,99 @@ fun NotesTasksPanel(
                 onClick = ::exitFocusMode
             )
     ) {
-        Column(
+        LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .imePadding()
-                .padding(horizontal = 20.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+                .padding(horizontal = 20.dp)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    enabled = activeFocus != NotesTasksFocus.NONE,
+                    onClick = ::exitFocusMode
+                ),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            contentPadding = PaddingValues(bottom = 110.dp)
         ) {
-            // Minimal Header (no hard-to-reach Done button at top!)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .graphicsLayer { alpha = headerAlpha },
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                GlassSurface(
-                    modifier = Modifier.clickable(onClick = onBackToApps),
-                    shape = CircleShape,
-                    baseTint = palette.cardBaseTint,
-                    opacity = 0.78f,
-                    cornerRadiusHint = 18.dp
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.ChevronLeft,
-                            contentDescription = "Back to apps",
-                            tint = palette.primaryTextOnCard,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = "Apps",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.primaryTextOnCard
-                        )
-                    }
-                }
-
-                Text(
-                    text = when (activeFocus) {
-                        NotesTasksFocus.TASKS -> "Tasks"
-                        NotesTasksFocus.NOTES -> "Notes & Ideas"
-                        NotesTasksFocus.NONE -> "Notes & Tasks"
-                    },
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = palette.wallpaperOverlayText
+            // Seamless top breathing space aligned with the Home screen's clock position — scrolls smoothly up!
+            item(key = "clock_aligned_spacer") {
+                Spacer(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(alignedTopOffsetDp.coerceAtLeast(12.dp))
                 )
             }
 
-            LazyColumn(
-                modifier = Modifier
-                    .weight(1f)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        enabled = activeFocus != NotesTasksFocus.NONE,
-                        onClick = ::exitFocusMode
-                    ),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-                contentPadding = PaddingValues(bottom = 92.dp)
-            ) {
-                // TASKS ("Today") Card
-                item(key = "tasks_card") {
+            // Scrollable Header aligned right at the Clock's top edge
+            item(key = "notes_tasks_header") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer { alpha = headerAlpha },
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     GlassSurface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .graphicsLayer {
-                                alpha = tasksAlpha
-                                scaleX = tasksScale
-                                scaleY = tasksScale
+                        modifier = Modifier.clickable(onClick = onBackToApps),
+                        shape = CircleShape,
+                        baseTint = palette.cardBaseTint,
+                        opacity = 0.78f,
+                        cornerRadiusHint = 18.dp
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.ChevronLeft,
+                                contentDescription = "Back to apps",
+                                tint = palette.primaryTextOnCard,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Apps",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.primaryTextOnCard
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = when (activeFocus) {
+                            NotesTasksFocus.TASKS -> "Tasks"
+                            NotesTasksFocus.NOTES -> "Notes & Ideas"
+                            NotesTasksFocus.NONE -> "Notes & Tasks"
+                        },
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = palette.wallpaperOverlayText
+                    )
+                }
+            }
+
+            // TASKS ("Today") Card
+            item(key = "tasks_card") {
+                GlassSurface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer {
+                            alpha = tasksAlpha
+                            scaleX = tasksScale
+                            scaleY = tasksScale
+                        }
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) {
+                            if (activeFocus == NotesTasksFocus.NOTES) {
+                                // Tapping faded background area exits focus mode smoothly
+                                exitFocusMode()
+                            } else {
+                                activeFocus = NotesTasksFocus.TASKS
                             }
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null
-                            ) {
-                                if (activeFocus == NotesTasksFocus.NOTES) {
-                                    // Tapping faded background area exits focus mode smoothly
-                                    exitFocusMode()
-                                } else {
-                                    activeFocus = NotesTasksFocus.TASKS
-                                }
-                            },
+                        },
                         shape = RoundedCornerShape(24.dp),
                         baseTint = palette.cardBaseTint,
                         opacity = cardOpacity,
@@ -549,14 +559,13 @@ fun NotesTasksPanel(
                         )
                     }
                 }
-            }
         }
 
         // Thumb-Reachable Bottom Floating Action Pill when focused (instead of hard-to-reach top Done button!)
         AnimatedVisibility(
             visible = activeFocus != NotesTasksFocus.NONE && !isNoteDialogOpen,
-            enter = fadeIn(tween(180)) + slideInVertically { it / 2 },
-            exit = fadeOut(tween(150)) + slideOutVertically { it / 2 },
+            enter = motion.sheetSlideEnter(fromTop = false),
+            exit = motion.sheetSlideExit(toTop = false),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()

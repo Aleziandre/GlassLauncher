@@ -42,7 +42,10 @@ class MainActivity : ComponentActivity() {
     private var hasOverlayPermission by mutableStateOf(false)
     private var hasWriteSettingsPermission by mutableStateOf(false)
     private var pendingStartBubbleAfterOverlayGrant = false
+    private var pendingAppBubbleAfterOverlayGrant: com.glasslauncher.app.data.InstalledApp? = null
     private var pendingNavTarget by mutableStateOf<Pair<String, Long>?>(null)
+    private var resumePulse by mutableStateOf(0)
+    private var hasStoppedOnce = false
 
     private val packageChangeReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -202,6 +205,7 @@ class MainActivity : ComponentActivity() {
                 hasWriteSettingsPermission = hasWriteSettingsPermission,
                 backupStatusMessage = backupStatusMessage,
                 pendingNavTarget = pendingNavTarget,
+                resumePulse = resumePulse,
                 onConsumeNavTarget = { pendingNavTarget = null },
                 onBindAndroidWidget = ::bindSelectedAndroidWidget,
                 onRemoveSystemWidget = ::removeHostedWidget,
@@ -210,6 +214,7 @@ class MainActivity : ComponentActivity() {
                 onClearCustomWallpaper = ::clearCustomWallpaper,
                 onToggleFloatingBubble = ::toggleFloatingBubble,
                 onUpdateFloatingBubbleOpacity = ::updateFloatingBubbleOpacity,
+                onOpenAppInFloatingBubble = ::openAppInFloatingBubble,
                 onOpenSelfAppInfo = ::openSelfAppInfo,
                 onOpenOverlaySettings = ::openOverlaySettings,
                 onOpenWriteSettings = ::openWriteSettings,
@@ -268,19 +273,30 @@ class MainActivity : ComponentActivity() {
         viewModel.refreshPermissionsAndLiveInfo()
         viewModel.refreshApps()
 
+        if (hasStoppedOnce) {
+            hasStoppedOnce = false
+            resumePulse += 1
+        }
+
         if (pendingStartBubbleAfterOverlayGrant && hasOverlayPermission) {
             pendingStartBubbleAfterOverlayGrant = false
             toggleFloatingBubble(true)
         } else if (viewModel.uiState.value.settings.floatingBubbleEnabled && !FloatingBubbleService.isRunning) {
             if (hasOverlayPermission) {
-                // Keep toggle synced if user hid the bubble from its notification/panel
                 viewModel.updateSettings { it.copy(floatingBubbleEnabled = false) }
             }
+        }
+
+        val pendingApp = pendingAppBubbleAfterOverlayGrant
+        if (pendingApp != null && hasOverlayPermission) {
+            pendingAppBubbleAfterOverlayGrant = null
+            FloatingBubbleService.addAppBubble(this, pendingApp.packageName, pendingApp.label)
         }
     }
 
     override fun onStop() {
         super.onStop()
+        hasStoppedOnce = true
         runCatching { appWidgetHost.stopListening() }
     }
 
@@ -308,6 +324,15 @@ class MainActivity : ComponentActivity() {
             FloatingBubbleService.stop(this)
             viewModel.updateSettings { it.copy(floatingBubbleEnabled = false) }
         }
+    }
+
+    private fun openAppInFloatingBubble(app: com.glasslauncher.app.data.InstalledApp) {
+        if (!Settings.canDrawOverlays(this)) {
+            pendingAppBubbleAfterOverlayGrant = app
+            openOverlaySettings()
+            return
+        }
+        FloatingBubbleService.addAppBubble(this, app.packageName, app.label)
     }
 
     private fun updateFloatingBubbleOpacity(opacity: Float) {

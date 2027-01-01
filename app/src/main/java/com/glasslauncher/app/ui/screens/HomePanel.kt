@@ -72,6 +72,9 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
@@ -117,6 +120,7 @@ private sealed class AppListItem {
 @Composable
 fun HomePanel(
     uiState: LauncherUiState,
+    onClockTopMeasured: (Float) -> Unit,
     onOpenThemeGallery: () -> Unit,
     onOpenCustomize: () -> Unit,
     onOpenTopOptions: () -> Unit,
@@ -131,7 +135,7 @@ fun HomePanel(
     onDismissNotification: (String) -> Unit,
     onToggleFavorite: (String) -> Unit,
     onOpenAppInfo: (String) -> Unit,
-    onLaunchApp: (InstalledApp) -> Unit,
+    onLaunchApp: (InstalledApp, android.graphics.Rect?) -> Unit,
     onLongPressApp: (InstalledApp) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -330,12 +334,16 @@ fun HomePanel(
             settings.topSpaceFraction
         }
         val topZoneHeight = maxHeight * effectiveTopFraction
+        var listTopWindowY by remember { mutableFloatStateOf(0f) }
 
         LazyColumn(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding(),
+                .statusBarsPadding()
+                .onGloballyPositioned { coords ->
+                    listTopWindowY = coords.positionInWindow().y
+                },
             contentPadding = PaddingValues(bottom = 88.dp)
         ) {
             // 1. INTERACTIVE TOP BREATHING SPACE (Tap & Hold for Home Options, Tap Shortcuts, Double-Tap)
@@ -399,6 +407,12 @@ fun HomePanel(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .onGloballyPositioned { coords ->
+                                    if (listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0) {
+                                        val relTop = (coords.positionInWindow().y - listTopWindowY).coerceAtLeast(0f)
+                                        onClockTopMeasured(relTop)
+                                    }
+                                }
                                 .clip(RoundedCornerShape(16.dp))
                                 .combinedClickable(
                                     onClick = onOpenCustomize,
@@ -583,7 +597,7 @@ fun HomePanel(
                         onDismissNotification(app.packageName)
                     },
                     onCloseExpandedNotification = { expandedNotificationApps[app.packageName] = false },
-                    onClick = { onLaunchApp(app) },
+                    onClick = { bounds -> onLaunchApp(app, bounds) },
                     onLongClick = {
                         triggerLauncherHaptic(context, view, settings.hapticStrength, isHeavy = true)
                         onLongPressApp(app)
@@ -653,7 +667,7 @@ fun HomePanel(
                                 onDismissNotification(app.packageName)
                             },
                             onCloseExpandedNotification = { expandedNotificationApps[app.packageName] = false },
-                            onClick = { onLaunchApp(app) },
+                            onClick = { bounds -> onLaunchApp(app, bounds) },
                             onLongClick = {
                                 triggerLauncherHaptic(context, view, settings.hapticStrength, isHeavy = true)
                                 onLongPressApp(app)
@@ -850,7 +864,7 @@ private fun ExpandableFolderBlock(
     reducedMotion: Boolean,
     textShadow: Shadow,
     onToggleExpand: () -> Unit,
-    onLaunchApp: (InstalledApp) -> Unit,
+    onLaunchApp: (InstalledApp, android.graphics.Rect?) -> Unit,
     onLongPressApp: (InstalledApp) -> Unit
 ) {
     val palette = LocalGlassPalette.current
@@ -874,7 +888,7 @@ private fun ExpandableFolderBlock(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(18.dp)
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Box(
                     modifier = Modifier
@@ -941,12 +955,22 @@ private fun ExpandableFolderBlock(
                     )
                 } else {
                     apps.forEach { app ->
+                        var folderAppBounds by remember(app.packageName) { mutableStateOf<android.graphics.Rect?>(null) }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .onGloballyPositioned { coords ->
+                                    val r = coords.boundsInWindow()
+                                    folderAppBounds = android.graphics.Rect(
+                                        r.left.roundToInt(),
+                                        r.top.roundToInt(),
+                                        r.right.roundToInt(),
+                                        r.bottom.roundToInt()
+                                    )
+                                }
                                 .clip(RoundedCornerShape(12.dp))
                                 .combinedClickable(
-                                    onClick = { onLaunchApp(app) },
+                                    onClick = { onLaunchApp(app, folderAppBounds) },
                                     onLongClick = { onLongPressApp(app) }
                                 )
                                 .padding(horizontal = 12.dp, vertical = (rowVerticalPadding.value * 0.85f).dp),
@@ -1000,11 +1024,12 @@ private fun MinimalAppRow(
     onSwipeLeft: () -> Unit,
     onDismissNotification: () -> Unit,
     onCloseExpandedNotification: () -> Unit,
-    onClick: () -> Unit,
+    onClick: (android.graphics.Rect?) -> Unit,
     onLongClick: () -> Unit
 ) {
     val palette = LocalGlassPalette.current
     var swipeOffset by remember(app.packageName) { mutableFloatStateOf(0f) }
+    var rowBounds by remember(app.packageName) { mutableStateOf<android.graphics.Rect?>(null) }
 
     val hasNotifs = notifications.isNotEmpty()
     val canSwipeRight = when (swipeRightAction) {
@@ -1046,6 +1071,15 @@ private fun MinimalAppRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .onGloballyPositioned { coords ->
+                    val r = coords.boundsInWindow()
+                    rowBounds = android.graphics.Rect(
+                        r.left.roundToInt(),
+                        r.top.roundToInt(),
+                        r.right.roundToInt(),
+                        r.bottom.roundToInt()
+                    )
+                }
                 .offset { IntOffset(swipeOffset.roundToInt().coerceIn(-76, 76), 0) }
                 .clip(RoundedCornerShape(14.dp))
                 .then(
@@ -1117,7 +1151,7 @@ private fun MinimalAppRow(
                     }
                 )
                 .combinedClickable(
-                    onClick = onClick,
+                    onClick = { onClick(rowBounds) },
                     onLongClick = onLongClick
                 )
                 .padding(horizontal = 10.dp, vertical = rowVerticalPadding)
@@ -1218,7 +1252,7 @@ private fun MinimalAppRow(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
-                                .clickable(onClick = onClick)
+                                .clickable { onClick(rowBounds) }
                                 .padding(vertical = 2.dp),
                             verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
@@ -1255,7 +1289,7 @@ private fun MinimalAppRow(
                                     .background(palette.accent)
                                     .clickable {
                                         onCloseExpandedNotification()
-                                        onClick()
+                                        onClick(rowBounds)
                                     }
                                     .padding(horizontal = 12.dp, vertical = 6.dp)
                             ) {

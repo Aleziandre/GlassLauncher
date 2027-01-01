@@ -45,6 +45,8 @@ class RadialDialOverlayView(
     private val appIcons: Map<String, Drawable>,
     private val palette: GlassPalette,
     private val frostOpacity: Float,
+    private val animationSpeed: Float = 1.0f,
+    private val reducedMotion: Boolean = false,
     private val onActivate: (DialShortcutItem) -> Unit,
     private val onDismiss: () -> Unit
 ) : View(context) {
@@ -57,7 +59,7 @@ class RadialDialOverlayView(
     var isLatchedForTap: Boolean = false
         private set
 
-    // Computed layout geometry
+    // Computed layout geometry (in local view coordinates!)
     private var cx: Float = rawAnchorX
     private var cy: Float = rawAnchorY
     private var innerR: Float = dp(92f)
@@ -102,8 +104,8 @@ class RadialDialOverlayView(
     private val scrimArgb = palette.scrimColor.toArgb()
 
     private val openAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-        duration = 260L
-        interpolator = OvershootInterpolator(1.08f)
+        duration = if (reducedMotion) 80L else (250f / animationSpeed.coerceIn(0.45f, 2.2f)).toLong().coerceIn(90L, 620L)
+        interpolator = OvershootInterpolator(1.06f)
         addUpdateListener { anim ->
             openProgress = (anim.animatedValue as Float).coerceAtLeast(0f)
             invalidate()
@@ -130,49 +132,55 @@ class RadialDialOverlayView(
         openAnimator.cancel()
     }
 
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        computeGeometry((right - left).toFloat(), (bottom - top).toFloat())
+    }
+
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         computeGeometry(w.toFloat(), h.toFloat())
     }
 
     private fun computeGeometry(w: Float, h: Float) {
-        val marginX = dp(44f)
-        val marginTop = dp(86f)
-        val marginBottom = dp(78f)
-        cx = rawAnchorX.coerceIn(marginX, (w - marginX).coerceAtLeast(marginX))
-        cy = rawAnchorY.coerceIn(marginTop, (h - marginBottom).coerceAtLeast(marginTop))
+        if (w <= 0f || h <= 0f) return
+        // Convert screen coordinates to exact local view coordinates so status bar / cutout insets NEVER shift the hub!
+        val selfLoc = IntArray(2)
+        getLocationOnScreen(selfLoc)
+        val localAnchorX = rawAnchorX - selfLoc[0]
+        val localAnchorY = rawAnchorY - selfLoc[1]
+
+        val marginX = dp(32f)
+        val marginTop = dp(48f)
+        val marginBottom = dp(48f)
+        cx = localAnchorX.coerceIn(marginX, (w - marginX).coerceAtLeast(marginX))
+        cy = localAnchorY.coerceIn(marginTop, (h - marginBottom).coerceAtLeast(marginTop))
 
         val isRight = cx >= w * 0.5f
         val isLower = cy >= h * 0.48f
 
-        // Compute generous yet screen-safe outer radius based on available space in the chosen quadrant
         val horizSpace = if (isRight) cx - dp(22f) else (w - cx) - dp(22f)
-        val vertSpace = if (isLower) cy - dp(54f) else (h - cy) - dp(54f)
+        val vertSpace = if (isLower) cy - dp(48f) else (h - cy) - dp(48f)
         val maxFitR = min(horizSpace, vertSpace).coerceIn(dp(146f), dp(212f))
 
         outerR = maxFitR
         innerR = (outerR * 0.53f).coerceAtLeast(dp(82f))
 
-        // Quarter-arc (104° sweep) matching the North-to-West concept art & mirroring cleanly per corner
         val sweep = 104f
         when {
             isRight && isLower -> {
-                // Bottom-Right -> North to West (exact match to concept image!)
                 startAngleDeg = 272f
                 sweepAngleDeg = -sweep
             }
             !isRight && isLower -> {
-                // Bottom-Left -> North to East
                 startAngleDeg = 268f
                 sweepAngleDeg = +sweep
             }
             isRight && !isLower -> {
-                // Top-Right -> South to West
                 startAngleDeg = 88f
                 sweepAngleDeg = +sweep
             }
             else -> {
-                // Top-Left -> South to East
                 startAngleDeg = 92f
                 sweepAngleDeg = -sweep
             }

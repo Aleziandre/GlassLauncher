@@ -81,15 +81,37 @@ class AppRepository(private val context: Context) {
         }
     }
 
-    fun launchApp(app: InstalledApp) {
+    fun launchApp(
+        app: InstalledApp,
+        sourceView: android.view.View? = null,
+        sourceBounds: android.graphics.Rect? = null
+    ) {
         val component = ComponentName(app.packageName, app.activityName)
+        val optionsBundle = if (sourceView != null && sourceBounds != null) {
+            runCatching {
+                val viewLoc = IntArray(2)
+                sourceView.getLocationOnScreen(viewLoc)
+                val startX = (sourceBounds.left - viewLoc[0]).coerceAtLeast(0)
+                val startY = (sourceBounds.top - viewLoc[1]).coerceAtLeast(0)
+                val w = sourceBounds.width().coerceAtLeast(48)
+                val h = sourceBounds.height().coerceAtLeast(48)
+                android.app.ActivityOptions.makeClipRevealAnimation(sourceView, startX, startY, w, h).toBundle()
+            }.getOrNull()
+        } else {
+            null
+        }
+
         runCatching {
-            launcherApps.startMainActivity(component, Process.myUserHandle(), null, null)
+            launcherApps.startMainActivity(component, Process.myUserHandle(), sourceBounds, optionsBundle)
         }.onFailure {
             val fallback = context.packageManager.getLaunchIntentForPackage(app.packageName)
             fallback?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             if (fallback != null) {
-                context.startActivity(fallback)
+                if (optionsBundle != null) {
+                    context.startActivity(fallback, optionsBundle)
+                } else {
+                    context.startActivity(fallback)
+                }
             }
         }
     }

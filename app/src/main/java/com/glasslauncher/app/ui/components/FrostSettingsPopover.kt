@@ -92,7 +92,7 @@ enum class SettingsCategory(val title: String, val icon: ImageVector) {
     CLOCK_FONTS("Clock & Fonts", Icons.Outlined.Schedule),
     GESTURES("One-Hand & Layout", Icons.Outlined.TouchApp),
     BUBBLE("Floating Dial", Icons.Outlined.BubbleChart),
-    ACCESSIBILITY("Accessibility", Icons.Outlined.AccessibilityNew),
+    ACCESSIBILITY("Motion & Access", Icons.Outlined.AccessibilityNew),
     APPS("Apps & Folders", Icons.Outlined.Apps),
     PERMISSIONS("Permissions & System", Icons.Outlined.Security)
 }
@@ -945,6 +945,41 @@ fun FrostSettingsPopover(
                         }
 
                         SettingsCategory.ACCESSIBILITY -> {
+                            SectionLabel("Animation Feel & Fluidity")
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                com.glasslauncher.app.data.AnimationStyle.entries.forEach { style ->
+                                    ChoicePill(
+                                        label = style.displayName,
+                                        selected = settings.animationStyle == style,
+                                        onClick = { onUpdateSettings { it.copy(animationStyle = style) } }
+                                    )
+                                }
+                            }
+                            Text(
+                                text = settings.animationStyle.subtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.secondaryTextOnCard
+                            )
+
+                            SliderRow(
+                                label = "Animation Speed",
+                                valueText = String.format("%.2f×", settings.animationSpeed),
+                                value = settings.animationSpeed,
+                                range = 0.50f..2.00f,
+                                onValueChange = { v -> onUpdateSettings { it.copy(animationSpeed = v) } }
+                            )
+
+                            ToggleRow(
+                                label = "Reduced motion (disable spring & zoom animations)",
+                                checked = settings.reducedMotion,
+                                onCheckedChange = { v -> onUpdateSettings { it.copy(reducedMotion = v) } }
+                            )
+
+                            HorizontalDivider(color = palette.secondaryTextOnCard.copy(alpha = 0.16f))
+
                             SliderRow(
                                 label = "App Label Text Size",
                                 valueText = "${(settings.labelScale * 100).roundToInt()}%",
@@ -972,12 +1007,6 @@ fun FrostSettingsPopover(
                                 label = "Smart contrast protection (shadow & scrim)",
                                 checked = settings.contrastProtection,
                                 onCheckedChange = { v -> onUpdateSettings { it.copy(contrastProtection = v) } }
-                            )
-
-                            ToggleRow(
-                                label = "Reduced motion (disable wave & zoom animations)",
-                                checked = settings.reducedMotion,
-                                onCheckedChange = { v -> onUpdateSettings { it.copy(reducedMotion = v) } }
                             )
 
                             SectionLabel("Haptic / Vibration Feedback")

@@ -152,8 +152,12 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun launchApp(app: InstalledApp) {
-        appRepository.launchApp(app)
+    fun launchApp(
+        app: InstalledApp,
+        sourceView: android.view.View? = null,
+        sourceBounds: android.graphics.Rect? = null
+    ) {
+        appRepository.launchApp(app, sourceView, sourceBounds)
         // Record in recent apps list (most recent first, max 6)
         viewModelScope.launch {
             preferences.update { current ->
