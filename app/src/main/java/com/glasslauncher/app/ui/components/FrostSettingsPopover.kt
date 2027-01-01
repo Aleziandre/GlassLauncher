@@ -110,6 +110,7 @@ fun FrostSettingsPopover(
     onPickWallpaperImage: () -> Unit,
     onOpenSystemWallpaperPicker: () -> Unit,
     onClearCustomWallpaper: () -> Unit,
+    onSyncWallpaperNow: (onDone: (Boolean) -> Unit) -> Unit,
     onToggleFloatingBubble: (Boolean) -> Unit,
     onUpdateFloatingBubbleOpacity: (Float) -> Unit,
     onUpdateSettings: ((LauncherSettings) -> LauncherSettings) -> Unit,
@@ -127,6 +128,7 @@ fun FrostSettingsPopover(
     val palette = LocalGlassPalette.current
     var activeCategory by remember(initialCategory) { mutableStateOf(initialCategory) }
     var newFolderName by remember { mutableStateOf("") }
+    var syncStatus by remember { mutableStateOf<String?>(null) }
 
     Box(
         modifier = Modifier
@@ -269,6 +271,50 @@ fun FrostSettingsPopover(
                                     onClick = onClearCustomWallpaper,
                                     modifier = Modifier.fillMaxWidth()
                                 )
+                            }
+
+                            ToggleRow(
+                                label = "Sync theme & photo to Android system wallpaper",
+                                checked = settings.syncSystemWallpaper,
+                                onCheckedChange = { v ->
+                                    onUpdateSettings { it.copy(syncSystemWallpaper = v) }
+                                    if (v) {
+                                        syncStatus = "Syncing system wallpaper..."
+                                        onSyncWallpaperNow { ok ->
+                                            syncStatus = if (ok) "System wallpaper updated!" else "Could not update system wallpaper"
+                                        }
+                                    }
+                                }
+                            )
+
+                            if (settings.syncSystemWallpaper) {
+                                ToggleRow(
+                                    label = "Also update Lock Screen wallpaper",
+                                    checked = settings.syncLockScreenWallpaper,
+                                    onCheckedChange = { v ->
+                                        onUpdateSettings { it.copy(syncLockScreenWallpaper = v) }
+                                    }
+                                )
+
+                                ActionPillButton(
+                                    icon = Icons.Outlined.Wallpaper,
+                                    label = "Sync System Wallpaper Now",
+                                    onClick = {
+                                        syncStatus = "Syncing system wallpaper..."
+                                        onSyncWallpaperNow { ok ->
+                                            syncStatus = if (ok) "System wallpaper updated!" else "Could not update system wallpaper"
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+
+                                if (syncStatus != null) {
+                                    Text(
+                                        text = syncStatus!!,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.accent
+                                    )
+                                }
                             }
 
                             ToggleRow(

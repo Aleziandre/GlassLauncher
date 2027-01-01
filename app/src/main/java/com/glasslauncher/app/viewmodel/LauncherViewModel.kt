@@ -189,7 +189,42 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     // --- Theme Studio & Customization ---
 
     fun applyFullTheme(preset: GlassThemePreset) {
-        viewModelScope.launch { preferences.applyFullTheme(preset) }
+        viewModelScope.launch {
+            preferences.applyFullTheme(preset)
+            val current = uiState.value.settings
+            if (current.syncSystemWallpaper && preset != GlassThemePreset.WALLPAPER_GLASS) {
+                com.glasslauncher.app.data.SystemWallpaperSync.syncThemeWallpaper(
+                    context = getApplication(),
+                    preset = preset,
+                    includeLockScreen = current.syncLockScreenWallpaper
+                )
+            }
+        }
+    }
+
+    fun syncWallpaperToSystem(onResult: (Boolean) -> Unit = {}) {
+        viewModelScope.launch {
+            val s = uiState.value.settings
+            val res = when {
+                !s.customWallpaperPath.isNullOrBlank() -> {
+                    com.glasslauncher.app.data.SystemWallpaperSync.syncCustomPhotoWallpaper(
+                        context = getApplication(),
+                        photoPath = s.customWallpaperPath,
+                        dimAlpha = s.wallpaperDim,
+                        includeLockScreen = s.syncLockScreenWallpaper
+                    )
+                }
+                s.useThemeBackdrop && s.themePreset != GlassThemePreset.WALLPAPER_GLASS -> {
+                    com.glasslauncher.app.data.SystemWallpaperSync.syncThemeWallpaper(
+                        context = getApplication(),
+                        preset = s.themePreset,
+                        includeLockScreen = s.syncLockScreenWallpaper
+                    )
+                }
+                else -> Result.success(Unit)
+            }
+            onResult(res.isSuccess)
+        }
     }
 
     fun updateSettings(transform: (LauncherSettings) -> LauncherSettings) {

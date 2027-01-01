@@ -110,6 +110,16 @@ fun LauncherRootScreen(
         surfaceEffect = settings.surfaceEffect,
         fontStyle = settings.fontStyle
     ) {
+        // Keep Android status bar & nav bar icons crisp for both dark and light themes
+        val view = androidx.compose.ui.platform.LocalView.current
+        val palette = com.glasslauncher.app.ui.theme.LocalGlassPalette.current
+        androidx.compose.runtime.SideEffect {
+            val window = (view.context as? android.app.Activity)?.window ?: return@SideEffect
+            val controller = androidx.core.view.WindowCompat.getInsetsController(window, view)
+            controller.isAppearanceLightStatusBars = !palette.isDark
+            controller.isAppearanceLightNavigationBars = !palette.isDark
+        }
+
         Box(modifier = Modifier.fillMaxSize()) {
             ThemeBackdrop(
                 preset = settings.themePreset,
@@ -298,6 +308,7 @@ fun LauncherRootScreen(
                     onPickWallpaperImage = onPickWallpaperImage,
                     onOpenSystemWallpaperPicker = onOpenSystemWallpaperPicker,
                     onClearCustomWallpaper = onClearCustomWallpaper,
+                    onSyncWallpaperNow = viewModel::syncWallpaperToSystem,
                     onToggleFloatingBubble = onToggleFloatingBubble,
                     onUpdateFloatingBubbleOpacity = onUpdateFloatingBubbleOpacity,
                     onUpdateSettings = viewModel::updateSettings,

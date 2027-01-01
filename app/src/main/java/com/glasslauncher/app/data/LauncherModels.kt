@@ -175,6 +175,8 @@ data class LauncherSettings(
     val themePreset: GlassThemePreset = GlassThemePreset.OBSIDIAN_MONO,
     val surfaceEffect: SurfaceEffect = SurfaceEffect.GLASSMORPHISM,
     val useThemeBackdrop: Boolean = true,
+    val syncSystemWallpaper: Boolean = true,
+    val syncLockScreenWallpaper: Boolean = false,
     val customWallpaperPath: String? = null,
     val wallpaperDim: Float = 0.28f,
     val frostOpacity: Float = 0.25f,

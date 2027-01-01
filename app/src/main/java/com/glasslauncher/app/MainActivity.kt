@@ -75,8 +75,17 @@ class MainActivity : ComponentActivity() {
                 }.getOrNull()
             }
             if (savedPath != null) {
+                val current = viewModel.uiState.value.settings
                 viewModel.updateSettings {
                     it.copy(customWallpaperPath = savedPath, useThemeBackdrop = false)
+                }
+                if (current.syncSystemWallpaper) {
+                    com.glasslauncher.app.data.SystemWallpaperSync.syncCustomPhotoWallpaper(
+                        context = this@MainActivity,
+                        photoPath = savedPath,
+                        dimAlpha = current.wallpaperDim,
+                        includeLockScreen = current.syncLockScreenWallpaper
+                    )
                 }
             }
         }
@@ -221,6 +230,21 @@ class MainActivity : ComponentActivity() {
                     importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
                 }
             )
+        }
+
+        // One-time sync on first launch of v2.2.1+ so Recents/Home transition matches active theme immediately
+        val syncMeta = getSharedPreferences("glass_wallpaper_sync", Context.MODE_PRIVATE)
+        if (!syncMeta.getBoolean("initial_v221_synced", false)) {
+            lifecycleScope.launch {
+                val s = viewModel.uiState.value.settings
+                if (s.syncSystemWallpaper) {
+                    viewModel.syncWallpaperToSystem { ok ->
+                        if (ok) {
+                            syncMeta.edit().putBoolean("initial_v221_synced", true).apply()
+                        }
+                    }
+                }
+            }
         }
     }
 
