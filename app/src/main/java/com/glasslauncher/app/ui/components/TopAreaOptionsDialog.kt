@@ -33,6 +33,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import com.glasslauncher.app.ui.theme.GlassSurface
 import com.glasslauncher.app.ui.theme.LocalGlassPalette
+import com.glasslauncher.app.ui.theme.rememberSheetGlassOpacity
 
 /**
  * Frosted quick-options sheet opened by pressing & holding the top breathing area on Home.
@@ -67,7 +68,7 @@ fun TopAreaOptionsDialog(
                 .clickable(enabled = false, onClick = {}),
             shape = RoundedCornerShape(28.dp),
             baseTint = palette.dialogBaseTint,
-            opacity = 0.95f,
+            opacity = rememberSheetGlassOpacity(),
             cornerRadiusHint = 28.dp
         ) {
             Column(

@@ -158,11 +158,14 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         sourceBounds: android.graphics.Rect? = null
     ) {
         appRepository.launchApp(app, sourceView, sourceBounds)
-        // Record in recent apps list (most recent first, max 6)
+        recordRecentPackage(app.packageName)
+    }
+
+    private fun recordRecentPackage(packageName: String) {
         viewModelScope.launch {
             preferences.update { current ->
-                val updatedRecents = (listOf(app.packageName) + current.recentPackages.filterNot { it == app.packageName })
-                    .take(6)
+                val updatedRecents = (listOf(packageName) + current.recentPackages.filterNot { it == packageName })
+                    .take(12)
                 current.copy(recentPackages = updatedRecents)
             }
         }
@@ -177,8 +180,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     suspend fun loadAppShortcuts(packageName: String): List<com.glasslauncher.app.data.AppShortcutItem> =
         appRepository.loadAppShortcuts(packageName)
 
-    fun launchShortcut(shortcut: com.glasslauncher.app.data.AppShortcutItem) =
+    fun launchShortcut(shortcut: com.glasslauncher.app.data.AppShortcutItem) {
         appRepository.launchShortcut(shortcut)
+        recordRecentPackage(shortcut.packageName)
+    }
 
     fun openDefaultHomeSettings() = appRepository.openDefaultHomeSettings()
 
@@ -661,7 +666,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                             continue
                         }
                     }
-                    if (oldPlacement != null && oldPlacement.row + candidate.rowSpan <= moved.row) {
+                    if (oldPlacement.row + candidate.rowSpan <= moved.row) {
                         val oldSpotCandidate = candidate.copy(row = oldPlacement.row)
                         if (!overlapsAny(oldSpotCandidate, placed)) {
                             placed.add(oldSpotCandidate)

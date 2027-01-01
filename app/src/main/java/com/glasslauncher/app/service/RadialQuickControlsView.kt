@@ -49,7 +49,8 @@ class RadialQuickControlsView(
     initialAutoRotateOn: Boolean,
     private val canWriteSettings: Boolean,
     private val palette: GlassPalette,
-    private val frostOpacity: Float,
+    private val dialOpacity: Float,
+    private val showRecentsWedge: Boolean = true,
     private val animationSpeed: Float = 1.0f,
     private val reducedMotion: Boolean = false,
     private val onVolumeChange: (Float) -> Unit,
@@ -61,6 +62,7 @@ class RadialQuickControlsView(
     private val onToggleTorch: () -> Boolean,
     private val onToggleRotate: () -> Boolean?,
     private val onToggleMute: () -> Float,
+    private val onOpenRecents: () -> Unit = {},
     private val onOpenDialSettings: () -> Unit,
     private val onGoHome: () -> Unit,
     private val onHideBubble: () -> Unit,
@@ -69,18 +71,24 @@ class RadialQuickControlsView(
 
     private val density = resources.displayMetrics.density
     private fun dp(v: Float): Float = v * density
+    private val clampedOpacity: Float get() = dialOpacity.coerceIn(0.15f, 1.0f)
 
     private var openProgress = 0f
     private var volumeFrac = initialVolumeFraction.coerceIn(0f, 1f)
     private var brightnessFrac = initialBrightnessFraction.coerceIn(0f, 1f)
     private var torchOn = initialTorchOn
     private var rotateOn = initialAutoRotateOn
+    private var isDismissing = false
 
     private enum class DragMode { NONE, VOLUME, BRIGHTNESS, INNER_WEDGE, MID_WEDGE }
     private var dragMode = DragMode.NONE
     private var pressedInner = -1
     private var pressedMid = -1
+    private val innerWeights = FloatArray(5)
+    private val midWeights = FloatArray(5)
     private var lastHapticStep = -1
+
+    private val midRingCount: Int get() = if (showRecentsWedge) 5 else 4
 
     // Edge-anchored semicircle geometry (local view coords)
     private var cx = rawAnchorX
@@ -137,28 +145,33 @@ class RadialQuickControlsView(
     private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
         typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        setShadowLayer(dp(3f), 0f, dp(1f), Color.argb(140, 0, 0, 0))
     }
     private val arcTitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
         typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        setShadowLayer(dp(3f), 0f, dp(1f), Color.argb(140, 0, 0, 0))
     }
     private val hubTitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
         typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        setShadowLayer(dp(2.5f), 0f, dp(1f), Color.argb(120, 0, 0, 0))
     }
     private val hubSubPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
         typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+        setShadowLayer(dp(2f), 0f, dp(1f), Color.argb(120, 0, 0, 0))
     }
 
     private val openAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
         duration = if (reducedMotion) 80L else (260f / animationSpeed.coerceIn(0.45f, 2.2f)).toLong().coerceIn(90L, 620L)
-        interpolator = OvershootInterpolator(1.06f)
+        interpolator = OvershootInterpolator(1.08f)
         addUpdateListener { anim ->
             openProgress = (anim.animatedValue as Float).coerceAtLeast(0f)
             invalidate()
         }
     }
+    private var dismissAnimator: ValueAnimator? = null
 
     init {
         isClickable = true
@@ -178,6 +191,31 @@ class RadialQuickControlsView(
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
         openAnimator.cancel()
+        dismissAnimator?.cancel()
+    }
+
+    fun animateDismiss(onEnd: () -> Unit) {
+        if (isDismissing) return
+        isDismissing = true
+        openAnimator.cancel()
+        if (reducedMotion || openProgress <= 0.05f) {
+            onEnd()
+            return
+        }
+        val start = openProgress.coerceIn(0f, 1f)
+        dismissAnimator = ValueAnimator.ofFloat(start, 0f).apply {
+            duration = (150f / animationSpeed.coerceIn(0.45f, 2.2f)).toLong().coerceIn(70L, 300L)
+            addUpdateListener { anim ->
+                openProgress = (anim.animatedValue as Float).coerceAtLeast(0f)
+                invalidate()
+            }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    onEnd()
+                }
+            })
+            start()
+        }
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
@@ -239,6 +277,7 @@ class RadialQuickControlsView(
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (isDismissing) return true
         val dx = event.x - cx
         val dy = event.y - cy
         val dist = hypot(dx, dy)
@@ -271,10 +310,10 @@ class RadialQuickControlsView(
                         }
                     }
 
-                    // Middle 4-Wedge Ring (Mute, Home, Dial, Hide)
+                    // Middle 4- or 5-Wedge Ring (Mute, [Recents], Home, Dial, Hide)
                     if (dist in midR0..midR1) {
                         dragMode = DragMode.MID_WEDGE
-                        pressedMid = ((arcDeg / 180f) * 4f).toInt().coerceIn(0, 3)
+                        pressedMid = ((arcDeg / 180f) * midRingCount).toInt().coerceIn(0, midRingCount - 1)
                         invalidate()
                         return true
                     }
@@ -288,8 +327,8 @@ class RadialQuickControlsView(
                     }
                 }
 
-                // Tapped outside the dial -> dismiss cleanly
-                onDismiss()
+                // Tapped outside the dial -> smooth fold-back dismiss
+                animateDismiss { onDismiss() }
                 return true
             }
 
@@ -305,7 +344,7 @@ class RadialQuickControlsView(
                     }
                     DragMode.MID_WEDGE -> {
                         pressedMid = if (arcDeg != null && dist in midR0..midR1) {
-                            ((arcDeg / 180f) * 4f).toInt().coerceIn(0, 3)
+                            ((arcDeg / 180f) * midRingCount).toInt().coerceIn(0, midRingCount - 1)
                         } else -1
                         invalidate()
                         return true
@@ -341,22 +380,32 @@ class RadialQuickControlsView(
                     }
                     DragMode.MID_WEDGE -> {
                         val idx = if (arcDeg != null && dist in midR0..midR1) {
-                            ((arcDeg / 180f) * 4f).toInt().coerceIn(0, 3)
+                            ((arcDeg / 180f) * midRingCount).toInt().coerceIn(0, midRingCount - 1)
                         } else -1
                         if (idx == pressedMid && idx != -1) {
                             performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                            when (idx) {
-                                0 -> volumeFrac = onToggleMute().coerceIn(0f, 1f)
-                                1 -> onGoHome()
-                                2 -> onOpenDialSettings()
-                                3 -> onHideBubble()
+                            if (showRecentsWedge) {
+                                when (idx) {
+                                    0 -> volumeFrac = onToggleMute().coerceIn(0f, 1f)
+                                    1 -> onOpenRecents()
+                                    2 -> onGoHome()
+                                    3 -> onOpenDialSettings()
+                                    4 -> onHideBubble()
+                                }
+                            } else {
+                                when (idx) {
+                                    0 -> volumeFrac = onToggleMute().coerceIn(0f, 1f)
+                                    1 -> onGoHome()
+                                    2 -> onOpenDialSettings()
+                                    3 -> onHideBubble()
+                                }
                             }
                         }
                     }
                     DragMode.NONE -> {
                         if (dist <= hubR + dp(6f)) {
                             performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                            onDismiss()
+                            animateDismiss { onDismiss() }
                         }
                     }
                     else -> Unit
@@ -413,10 +462,28 @@ class RadialQuickControlsView(
 
         val p = openProgress.coerceIn(0f, 1.12f)
         val alphaP = p.coerceIn(0f, 1f)
+        val op = clampedOpacity
         val sign = if (sweepDeg >= 0f) 1f else -1f
 
-        // 1. Translucent theme scrim
-        val scrimAlpha = (Color.alpha(scrimArgb) * 0.78f * alphaP).roundToInt().coerceIn(0, 200)
+        var needsNextFrame = false
+        for (i in 0 until 5) {
+            val ti = if (i == pressedInner) 1f else 0f
+            val di = ti - innerWeights[i]
+            if (abs(di) > 0.008f) {
+                innerWeights[i] = if (reducedMotion) ti else (innerWeights[i] + di * 0.36f).coerceIn(0f, 1f)
+                needsNextFrame = true
+            } else innerWeights[i] = ti
+
+            val tm = if (i == pressedMid) 1f else 0f
+            val dm = tm - midWeights[i]
+            if (abs(dm) > 0.008f) {
+                midWeights[i] = if (reducedMotion) tm else (midWeights[i] + dm * 0.36f).coerceIn(0f, 1f)
+                needsNextFrame = true
+            } else midWeights[i] = tm
+        }
+
+        // 1. Translucent theme scrim scaled clearly with dialOpacity
+        val scrimAlpha = (Color.alpha(scrimArgb) * (0.18f + op * 0.64f) * alphaP).roundToInt().coerceIn(0, 210)
         scrimPaint.color = withAlpha(scrimArgb, scrimAlpha)
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), scrimPaint)
 
@@ -437,10 +504,10 @@ class RadialQuickControlsView(
             startDeg = startDeg,
             sweepDeg = sweepDeg
         )
-        val shellAlpha = ((148 + frostOpacity * 82f) * alphaP).roundToInt().coerceIn(0, 232)
+        val shellAlpha = ((32f + op * 200f) * alphaP).roundToInt().coerceIn(0, 234)
         trayFillPaint.color = withAlpha(cardArgb, shellAlpha)
-        trayStrokePaint.strokeWidth = dp(1.15f)
-        trayStrokePaint.color = withAlpha(accentArgb, (82 * alphaP).roundToInt())
+        trayStrokePaint.strokeWidth = dp(1.2f)
+        trayStrokePaint.color = withAlpha(accentArgb, ((78f + op * 42f) * alphaP).roundToInt().coerceIn(0, 180))
         canvas.drawPath(shellPath, trayFillPaint)
         canvas.drawPath(shellPath, trayStrokePaint)
 
@@ -453,7 +520,7 @@ class RadialQuickControlsView(
             val rad = Math.toRadians(deg.toDouble())
             val major = i % 6 == 0
             val len = if (major) dp(6.5f) else dp(3.5f)
-            tickPaint.color = withAlpha(accentArgb, ((if (major) 145 else 60) * alphaP).roundToInt())
+            tickPaint.color = withAlpha(accentArgb, ((if (major) 165 else 78) * alphaP).roundToInt())
             canvas.drawLine(
                 cx + (tickInner * cos(rad)).toFloat(),
                 cy + (tickInner * sin(rad)).toFloat(),
@@ -468,7 +535,7 @@ class RadialQuickControlsView(
         val captionRect = RectF(cx - captionR, cy - captionR, cx + captionR, cy + captionR)
         arcTitlePaint.textSize = dp(9f)
         arcTitlePaint.letterSpacing = 0.14f
-        arcTitlePaint.color = withAlpha(textArgb, (205 * alphaP).roundToInt())
+        arcTitlePaint.color = withAlpha(textArgb, (225 * alphaP).roundToInt())
         val volCaption = "VOL ${(volumeFrac * 100).roundToInt()}%"
         val luxCaption = if (canWriteSettings) "LUX ${(brightnessFrac * 100).roundToInt()}%" else "LUX · TAP"
         drawCurvedCaption(canvas, captionRect, startDeg + sign * 8f, sign * 72f, volCaption)
@@ -477,7 +544,7 @@ class RadialQuickControlsView(
         // 4. Outer Split Rotary Sliders (Upper = Volume, Lower = Brightness)
         val rotaryRect = RectF(cx - sRotaryR, cy - sRotaryR, cx + sRotaryR, cy + sRotaryR)
         arcTrackPaint.strokeWidth = rotaryStroke
-        arcTrackPaint.color = withAlpha(textArgb, (30 * alphaP).roundToInt())
+        arcTrackPaint.color = withAlpha(textArgb, ((26f + op * 20f) * alphaP).roundToInt())
 
         // Volume track: 82° -> 6° along the semicircle
         val volStartCanvas = startDeg + sign * 82f
@@ -487,7 +554,7 @@ class RadialQuickControlsView(
             arcFillPaint.strokeWidth = rotaryStroke * 0.62f
             arcFillPaint.color = withAlpha(
                 accentArgb,
-                ((if (dragMode == DragMode.VOLUME) 252 else 205) * alphaP).roundToInt()
+                ((if (dragMode == DragMode.VOLUME) 252 else 210) * alphaP).roundToInt()
             )
             canvas.drawArc(rotaryRect, volStartCanvas, volMaxSweep * volumeFrac, false, arcFillPaint)
         }
@@ -500,14 +567,14 @@ class RadialQuickControlsView(
             arcFillPaint.strokeWidth = rotaryStroke * 0.62f
             arcFillPaint.color = withAlpha(
                 accentArgb,
-                ((if (dragMode == DragMode.BRIGHTNESS) 252 else 205) * alphaP).roundToInt()
+                ((if (dragMode == DragMode.BRIGHTNESS) 252 else 210) * alphaP).roundToInt()
             )
             canvas.drawArc(rotaryRect, luxStartCanvas, luxMaxSweep * brightnessFrac, false, arcFillPaint)
         }
 
         // 5. Subtle Dashed Radial Spokes from Hub to Inner Ring
         spokePaint.strokeWidth = dp(1f)
-        spokePaint.color = withAlpha(accentArgb, (65 * alphaP).roundToInt())
+        spokePaint.color = withAlpha(accentArgb, (76 * alphaP).roundToInt())
         for (i in 0 until 5) {
             val midDeg = startDeg + sweepDeg * ((i + 0.5f) / 5f)
             val rad = Math.toRadians(midDeg.toDouble())
@@ -522,34 +589,46 @@ class RadialQuickControlsView(
             )
         }
 
-        // 6. Middle 4-Wedge Curved Ring: MUTE · HOME · DIAL · HIDE (unified radial design!)
-        val midLabels = arrayOf(if (volumeFrac <= 0.01f) "UNMUTE" else "MUTE", "HOME", "DIAL", "HIDE")
-        val midKeys = arrayOf("MUTE", "HOME", "DIAL", "HIDE")
-        val midActive = booleanArrayOf(volumeFrac <= 0.01f, false, false, false)
-        val midPerSweep = sweepDeg / 4f
+        // 6. Middle 4- or 5-Wedge Curved Ring: MUTE · [RECENTS] · HOME · DIAL · HIDE
+        val midLabels = if (showRecentsWedge) {
+            arrayOf(if (volumeFrac <= 0.01f) "UNMUTE" else "MUTE", "RECENTS", "HOME", "DIAL", "HIDE")
+        } else {
+            arrayOf(if (volumeFrac <= 0.01f) "UNMUTE" else "MUTE", "HOME", "DIAL", "HIDE")
+        }
+        val midKeys = if (showRecentsWedge) {
+            arrayOf("MUTE", "RECENTS", "HOME", "DIAL", "HIDE")
+        } else {
+            arrayOf("MUTE", "HOME", "DIAL", "HIDE")
+        }
+        val midActive = if (showRecentsWedge) {
+            booleanArrayOf(volumeFrac <= 0.01f, false, false, false, false)
+        } else {
+            booleanArrayOf(volumeFrac <= 0.01f, false, false, false)
+        }
+        val midPerSweep = sweepDeg / midRingCount.toFloat()
         val midGap = sign * 2.2f
 
-        for (i in 0 until 4) {
+        for (i in 0 until midRingCount) {
             val wStart = startDeg + midPerSweep * i + midGap * 0.5f
             val wSweep = midPerSweep - midGap
-            val isPressed = i == pressedMid
+            val pressFrac = midWeights[i]
             val isOn = midActive[i]
-            val pop = if (isPressed) dp(4f) else 0f
+            val pop = dp(5f) * pressFrac
             val path = buildAnnularWedgePath(cx, cy, sMidR0, sMidR1 + pop, wStart, wSweep)
 
-            drawStyledWedge(canvas, path, isPressed, isOn, alphaP)
+            drawStyledWedge(canvas, path, pressFrac, isOn, alphaP)
 
             val midDeg = wStart + wSweep * 0.5f
             val rad = Math.toRadians(midDeg.toDouble())
             val midR = (sMidR0 + sMidR1) * 0.5f + pop * 0.5f
             val wx = cx + (midR * cos(rad)).toFloat()
             val wy = cy + (midR * sin(rad)).toFloat()
-            val tint = if (isPressed || isOn) accentArgb else textArgb
+            val tint = if (pressFrac > 0.35f || isOn) accentArgb else textArgb
 
-            drawControlGlyph(canvas, midKeys[i], wx, wy - dp(6f), dp(8.5f), withAlpha(tint, (250 * alphaP).roundToInt()))
-            labelPaint.textSize = dp(8.2f)
-            labelPaint.color = withAlpha(if (isPressed || isOn) accentArgb else textArgb, (235 * alphaP).roundToInt())
-            canvas.drawText(midLabels[i], wx, wy + dp(12.5f), labelPaint)
+            drawControlGlyph(canvas, midKeys[i], wx, wy - dp(6f), dp(if (showRecentsWedge) 7.8f else 8.5f), withAlpha(tint, (255 * alphaP).roundToInt()))
+            labelPaint.textSize = dp(if (showRecentsWedge) 7.2f else 8.2f)
+            labelPaint.color = withAlpha(if (pressFrac > 0.35f || isOn) accentArgb else textArgb, (245 * alphaP).roundToInt())
+            canvas.drawText(midLabels[i], wx, wy + dp(12.2f), labelPaint)
         }
 
         // 7. Inner 5-Wedge Curved Ring: PREV · PLAY · NEXT · TORCH · ROTATE
@@ -562,23 +641,23 @@ class RadialQuickControlsView(
         for (i in 0 until 5) {
             val wStart = startDeg + innerPerSweep * i + innerGap * 0.5f
             val wSweep = innerPerSweep - innerGap
-            val isPressed = i == pressedInner
+            val pressFrac = innerWeights[i]
             val isOn = innerActive[i]
-            val pop = if (isPressed) dp(3.5f) else 0f
+            val pop = dp(4.5f) * pressFrac
             val path = buildAnnularWedgePath(cx, cy, sInnerR0, sInnerR1 + pop, wStart, wSweep)
 
-            drawStyledWedge(canvas, path, isPressed, isOn, alphaP)
+            drawStyledWedge(canvas, path, pressFrac, isOn, alphaP)
 
             val midDeg = wStart + wSweep * 0.5f
             val rad = Math.toRadians(midDeg.toDouble())
             val midR = (sInnerR0 + sInnerR1) * 0.5f + pop * 0.5f
             val wx = cx + (midR * cos(rad)).toFloat()
             val wy = cy + (midR * sin(rad)).toFloat()
-            val tint = if (isPressed || isOn) accentArgb else textArgb
+            val tint = if (pressFrac > 0.35f || isOn) accentArgb else textArgb
 
-            drawControlGlyph(canvas, innerKeys[i], wx, wy - dp(5.5f), dp(7.6f), withAlpha(tint, (250 * alphaP).roundToInt()))
+            drawControlGlyph(canvas, innerKeys[i], wx, wy - dp(5.5f), dp(7.6f), withAlpha(tint, (255 * alphaP).roundToInt()))
             labelPaint.textSize = dp(7.6f)
-            labelPaint.color = withAlpha(if (isPressed || isOn) accentArgb else subTextArgb, (230 * alphaP).roundToInt())
+            labelPaint.color = withAlpha(if (pressFrac > 0.35f || isOn) accentArgb else subTextArgb, (240 * alphaP).roundToInt())
             canvas.drawText(innerLabels[i], wx, wy + dp(11.5f), labelPaint)
         }
 
@@ -586,17 +665,18 @@ class RadialQuickControlsView(
         for (ring in 1..2) {
             val r = hubR + dp(6.5f * ring) * alphaP
             centerRingPaint.strokeWidth = dp(1.1f)
-            centerRingPaint.color = withAlpha(accentArgb, ((80 - ring * 26) * alphaP).roundToInt().coerceAtLeast(0))
+            centerRingPaint.color = withAlpha(accentArgb, ((88 - ring * 26) * alphaP).roundToInt().coerceAtLeast(0))
             canvas.drawCircle(cx, cy, r, centerRingPaint)
         }
 
+        val hubOuterA = ((64f + op * 184f) * alphaP).roundToInt().coerceIn(0, 248)
         centerFillPaint.shader = RadialGradient(
             cx,
             cy,
             hubR,
             intArrayOf(
-                withAlpha(accentArgb, (55 * alphaP).roundToInt()),
-                withAlpha(cardArgb, (246 * alphaP).roundToInt())
+                withAlpha(accentArgb, ((36f + op * 40f) * alphaP).roundToInt().coerceIn(0, 120)),
+                withAlpha(cardArgb, hubOuterA)
             ),
             null,
             Shader.TileMode.CLAMP
@@ -605,55 +685,61 @@ class RadialQuickControlsView(
         centerFillPaint.shader = null
 
         centerRingPaint.strokeWidth = dp(2.1f)
-        centerRingPaint.color = withAlpha(accentArgb, (232 * alphaP).roundToInt())
+        centerRingPaint.color = withAlpha(accentArgb, (238 * alphaP).roundToInt())
         canvas.drawCircle(cx, cy, hubR, centerRingPaint)
 
         centerRingPaint.strokeWidth = dp(0.95f)
-        centerRingPaint.color = withAlpha(textArgb, (85 * alphaP).roundToInt())
+        centerRingPaint.color = withAlpha(textArgb, (105 * alphaP).roundToInt())
         canvas.drawCircle(cx, cy, hubR - dp(4.5f), centerRingPaint)
 
         when (dragMode) {
             DragMode.VOLUME -> {
                 hubTitlePaint.textSize = dp(12.5f)
-                hubTitlePaint.color = withAlpha(accentArgb, (252 * alphaP).roundToInt())
+                hubTitlePaint.color = withAlpha(accentArgb, (255 * alphaP).roundToInt())
                 canvas.drawText("${(volumeFrac * 100).roundToInt()}%", cx, cy + dp(2f), hubTitlePaint)
                 hubSubPaint.textSize = dp(7.8f)
-                hubSubPaint.color = withAlpha(subTextArgb, (215 * alphaP).roundToInt())
+                hubSubPaint.color = withAlpha(subTextArgb, (225 * alphaP).roundToInt())
                 canvas.drawText("VOL", cx, cy + dp(13f), hubSubPaint)
             }
             DragMode.BRIGHTNESS -> {
                 hubTitlePaint.textSize = dp(12.5f)
-                hubTitlePaint.color = withAlpha(accentArgb, (252 * alphaP).roundToInt())
+                hubTitlePaint.color = withAlpha(accentArgb, (255 * alphaP).roundToInt())
                 canvas.drawText("${(brightnessFrac * 100).roundToInt()}%", cx, cy + dp(2f), hubTitlePaint)
                 hubSubPaint.textSize = dp(7.8f)
-                hubSubPaint.color = withAlpha(subTextArgb, (215 * alphaP).roundToInt())
+                hubSubPaint.color = withAlpha(subTextArgb, (225 * alphaP).roundToInt())
                 canvas.drawText("LUX", cx, cy + dp(13f), hubSubPaint)
             }
             else -> {
                 hubTitlePaint.textSize = dp(14f)
-                hubTitlePaint.color = withAlpha(textArgb, (240 * alphaP).roundToInt())
+                hubTitlePaint.color = withAlpha(textArgb, (248 * alphaP).roundToInt())
                 val dyText = (hubTitlePaint.descent() + hubTitlePaint.ascent()) * 0.5f
                 canvas.drawText("✕", cx, cy - dyText, hubTitlePaint)
             }
+        }
+
+        if (needsNextFrame) {
+            postInvalidateOnAnimation()
         }
     }
 
     private fun drawStyledWedge(
         canvas: Canvas,
         path: Path,
-        isPressed: Boolean,
+        pressFrac: Float,
         isOn: Boolean,
         alphaP: Float
     ) {
-        if (isPressed || isOn) {
-            wedgeFillPaint.color = withAlpha(accentArgb, ((if (isPressed) 105 else 54) * alphaP).roundToInt())
-            wedgeStrokePaint.strokeWidth = dp(1.6f)
-            wedgeStrokePaint.color = withAlpha(accentArgb, (225 * alphaP).roundToInt())
+        val op = clampedOpacity
+        if (pressFrac > 0.02f || isOn) {
+            val activeAlpha = if (isOn) 58f + 56f * pressFrac else 38f + 85f * pressFrac
+            wedgeFillPaint.color = withAlpha(accentArgb, (activeAlpha * alphaP).roundToInt().coerceIn(0, 180))
+            wedgeStrokePaint.strokeWidth = dp(1.1f + 0.8f * pressFrac.coerceAtLeast(if (isOn) 0.5f else 0f))
+            wedgeStrokePaint.color = withAlpha(accentArgb, ((165f + 75f * pressFrac) * alphaP).roundToInt().coerceIn(0, 245))
         } else {
-            val fillA = ((182 + frostOpacity * 56f) * alphaP).roundToInt().coerceIn(0, 238)
+            val fillA = ((42f + op * 196f) * alphaP).roundToInt().coerceIn(0, 240)
             wedgeFillPaint.color = withAlpha(cardArgb, fillA)
-            wedgeStrokePaint.strokeWidth = dp(0.95f)
-            wedgeStrokePaint.color = withAlpha(textArgb, (54 * alphaP).roundToInt())
+            wedgeStrokePaint.strokeWidth = dp(1.0f)
+            wedgeStrokePaint.color = withAlpha(textArgb, ((66f + op * 28f) * alphaP).roundToInt().coerceIn(0, 120))
         }
         canvas.drawPath(path, wedgeFillPaint)
         canvas.drawPath(path, wedgeStrokePaint)
@@ -771,6 +857,10 @@ class RadialQuickControlsView(
                     dp(2f),
                     glyphPaint
                 )
+            }
+            "RECENTS" -> {
+                canvas.drawRoundRect(x - r * 0.82f, y - r * 0.50f, x + r * 0.30f, y + r * 0.78f, dp(2.5f), dp(2.5f), glyphPaint)
+                canvas.drawRoundRect(x - r * 0.30f, y - r * 0.82f, x + r * 0.82f, y + r * 0.46f, dp(2.5f), dp(2.5f), glyphPaint)
             }
             "DIAL" -> {
                 canvas.drawLine(x - r * 0.85f, y - r * 0.38f, x + r * 0.85f, y - r * 0.38f, glyphPaint)

@@ -72,9 +72,10 @@ import com.glasslauncher.app.data.NoteItem
 import com.glasslauncher.app.data.TaskItem
 import com.glasslauncher.app.ui.components.triggerLauncherHaptic
 import com.glasslauncher.app.ui.theme.GlassSurface
-import com.glasslauncher.app.ui.theme.LocalFrostOpacity
 import com.glasslauncher.app.ui.theme.LocalGlassPalette
 import com.glasslauncher.app.ui.theme.LocalMotionConfig
+import com.glasslauncher.app.ui.theme.rememberCardGlassOpacity
+import com.glasslauncher.app.ui.theme.rememberSheetGlassOpacity
 
 private enum class NotesTasksFocus {
     NONE,
@@ -99,12 +100,11 @@ fun NotesTasksPanel(
     modifier: Modifier = Modifier
 ) {
     val palette = LocalGlassPalette.current
-    val frostOpacity = LocalFrostOpacity.current
     val motion = LocalMotionConfig.current
     val context = LocalContext.current
     val view = LocalView.current
     val focusManager = LocalFocusManager.current
-    val cardOpacity = (frostOpacity + 0.48f).coerceAtMost(0.90f)
+    val cardOpacity = rememberCardGlassOpacity()
 
     var newTaskText by remember { mutableStateOf("") }
     var editingNote by remember { mutableStateOf<NoteItem?>(null) }
@@ -222,7 +222,7 @@ fun NotesTasksPanel(
                         modifier = Modifier.clickable(onClick = onBackToApps),
                         shape = CircleShape,
                         baseTint = palette.cardBaseTint,
-                        opacity = 0.78f,
+                        opacity = rememberSheetGlassOpacity(),
                         cornerRadiusHint = 18.dp
                     ) {
                         Row(
@@ -471,7 +471,7 @@ fun NotesTasksPanel(
                             },
                             shape = CircleShape,
                             baseTint = palette.cardBaseTint,
-                            opacity = 0.84f,
+                            opacity = cardOpacity,
                             cornerRadiusHint = 18.dp
                         ) {
                             Row(
@@ -602,7 +602,7 @@ fun NotesTasksPanel(
                         modifier = Modifier.clickable { isCreatingNote = true },
                         shape = CircleShape,
                         baseTint = palette.cardBaseTint,
-                        opacity = 0.92f,
+                        opacity = rememberSheetGlassOpacity(),
                         cornerRadiusHint = 22.dp
                     ) {
                         Row(
@@ -629,7 +629,7 @@ fun NotesTasksPanel(
                     modifier = Modifier.clickable(onClick = ::exitFocusMode),
                     shape = CircleShape,
                     baseTint = palette.accent,
-                    opacity = 0.94f,
+                    opacity = rememberSheetGlassOpacity().coerceAtLeast(0.62f),
                     cornerRadiusHint = 22.dp
                 ) {
                     Row(
@@ -719,7 +719,7 @@ private fun NoteEditorOverlay(
                 .clickable(enabled = false, onClick = {}),
             shape = RoundedCornerShape(28.dp),
             baseTint = palette.dialogBaseTint,
-            opacity = 0.95f,
+            opacity = rememberSheetGlassOpacity(),
             cornerRadiusHint = 28.dp
         ) {
             Column(

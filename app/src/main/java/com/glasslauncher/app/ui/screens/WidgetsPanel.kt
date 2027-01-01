@@ -105,6 +105,7 @@ import com.glasslauncher.app.ui.components.VolumeKnobWidget
 import com.glasslauncher.app.ui.components.triggerLauncherHaptic
 import com.glasslauncher.app.ui.theme.GlassSurface
 import com.glasslauncher.app.ui.theme.LocalGlassPalette
+import com.glasslauncher.app.ui.theme.rememberSheetGlassOpacity
 import com.glasslauncher.app.viewmodel.LauncherViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -344,7 +345,7 @@ fun WidgetsPanel(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(18.dp),
                 baseTint = palette.dialogBaseTint,
-                opacity = 0.94f,
+                opacity = rememberSheetGlassOpacity(),
                 cornerRadiusHint = 18.dp
             ) {
                 Column(

@@ -44,15 +44,16 @@ fun GlassSurface(
 ) {
     val palette = LocalGlassPalette.current
     val effect = effectOverride ?: LocalSurfaceEffect.current
-    val clampedOpacity = opacity.coerceIn(0.10f, 0.96f)
+    val clampedOpacity = opacity.coerceIn(0.04f, 0.98f)
 
     when (effect) {
         SurfaceEffect.GLASSMORPHISM -> {
+            val highlightAlpha = (topHighlight.alpha * (0.20f + clampedOpacity * 0.95f)).coerceIn(0.02f, 0.52f)
             val frostGradient = Brush.verticalGradient(
                 colors = listOf(
-                    topHighlight.copy(alpha = (topHighlight.alpha * 0.65f).coerceAtMost(0.45f)),
+                    topHighlight.copy(alpha = highlightAlpha),
                     baseTint.copy(alpha = clampedOpacity),
-                    baseTint.copy(alpha = (clampedOpacity + 0.08f).coerceAtMost(0.95f))
+                    baseTint.copy(alpha = (clampedOpacity * 1.08f).coerceAtMost(0.98f))
                 )
             )
             Box(
@@ -66,12 +67,15 @@ fun GlassSurface(
 
         SurfaceEffect.LIQUID_GLASS -> {
             // Glossy 3D Liquid Glass: specular top dome highlight + subtle prismatic chromatic rim
+            val sheenScale = 0.25f + clampedOpacity * 0.75f
+            val bodyMid = (0.05f + clampedOpacity * 0.86f).coerceIn(0.05f, 0.92f)
+            val bodyBot = (0.07f + clampedOpacity * 0.90f).coerceIn(0.07f, 0.95f)
             val liquidFill = Brush.verticalGradient(
                 colorStops = arrayOf(
-                    0.0f to Color.White.copy(alpha = if (palette.isDark) 0.28f else 0.68f),
-                    0.18f to baseTint.copy(alpha = (clampedOpacity * 0.72f).coerceIn(0.18f, 0.78f)),
-                    0.78f to baseTint.copy(alpha = (clampedOpacity * 0.85f).coerceIn(0.22f, 0.86f)),
-                    1.0f to Color(0xFF9EB8FF).copy(alpha = if (palette.isDark) 0.26f else 0.34f)
+                    0.0f to Color.White.copy(alpha = (if (palette.isDark) 0.28f else 0.68f) * sheenScale),
+                    0.18f to baseTint.copy(alpha = bodyMid),
+                    0.78f to baseTint.copy(alpha = bodyBot),
+                    1.0f to Color(0xFF9EB8FF).copy(alpha = (if (palette.isDark) 0.26f else 0.34f) * sheenScale)
                 )
             )
             val prismaticBorder = Brush.linearGradient(
@@ -94,7 +98,7 @@ fun GlassSurface(
                                     18.dp.toPx(),
                                     0f,
                                     8.dp.toPx(),
-                                    Color.Black.copy(alpha = if (palette.isDark) 0.42f else 0.18f).toArgb()
+                                    Color.Black.copy(alpha = (if (palette.isDark) 0.42f else 0.18f) * sheenScale).toArgb()
                                 )
                             }
                             canvas.nativeCanvas.drawRoundRect(
@@ -117,20 +121,18 @@ fun GlassSurface(
 
         SurfaceEffect.NEUMORPHISM -> {
             // Sculpted matte Neumorphism with dual outer light + dark shadows
-            val surfaceColor = if (palette.isDark) {
-                baseTint.copy(alpha = (clampedOpacity + 0.45f).coerceAtMost(0.95f))
-            } else {
-                baseTint.copy(alpha = (clampedOpacity + 0.55f).coerceAtMost(0.96f))
-            }
+            val surfaceAlpha = (0.14f + clampedOpacity * 0.84f).coerceIn(0.14f, 0.98f)
+            val shadowScale = 0.35f + clampedOpacity * 0.65f
+            val surfaceColor = baseTint.copy(alpha = surfaceAlpha)
             val lightShadow = if (palette.isDark) {
-                Color.White.copy(alpha = 0.10f)
+                Color.White.copy(alpha = 0.10f * shadowScale)
             } else {
-                Color.White.copy(alpha = 0.85f)
+                Color.White.copy(alpha = 0.85f * shadowScale)
             }
             val darkShadow = if (palette.isDark) {
-                Color.Black.copy(alpha = 0.65f)
+                Color.Black.copy(alpha = 0.65f * shadowScale)
             } else {
-                Color(0xFFA8A8A4).copy(alpha = 0.48f)
+                Color(0xFFA8A8A4).copy(alpha = 0.48f * shadowScale)
             }
 
             Box(
@@ -177,13 +179,13 @@ fun GlassSurface(
         }
 
         SurfaceEffect.FULL_FROST -> {
-            // Dense high-diffusion milky frost
-            val heavyOpacity = (clampedOpacity + 0.42f).coerceIn(0.68f, 0.96f)
+            // Dense high-diffusion milky frost scaling cleanly across slider range
+            val heavyOpacity = (0.18f + clampedOpacity * 0.80f).coerceIn(0.18f, 0.98f)
             val denseGradient = Brush.verticalGradient(
                 colors = listOf(
-                    topHighlight.copy(alpha = 0.45f),
+                    topHighlight.copy(alpha = (0.12f + clampedOpacity * 0.36f).coerceAtMost(0.50f)),
                     baseTint.copy(alpha = heavyOpacity),
-                    baseTint.copy(alpha = (heavyOpacity + 0.05f).coerceAtMost(0.98f))
+                    baseTint.copy(alpha = (heavyOpacity + 0.04f).coerceAtMost(0.98f))
                 )
             )
             Box(
@@ -197,10 +199,11 @@ fun GlassSurface(
 
         SurfaceEffect.PURE_CLEAR -> {
             // Ultra-minimal completely clear / zero-frost crystal glass
+            val clearMid = (clampedOpacity * 0.18f).coerceIn(0.01f, 0.18f)
             val clearFill = Brush.verticalGradient(
                 colors = listOf(
-                    Color.White.copy(alpha = 0.10f),
-                    baseTint.copy(alpha = 0.06f),
+                    Color.White.copy(alpha = 0.06f + clearMid * 0.35f),
+                    baseTint.copy(alpha = clearMid),
                     Color.Transparent
                 )
             )
@@ -214,3 +217,9 @@ fun GlassSurface(
         }
     }
 }
+
+@Composable
+fun rememberSheetGlassOpacity(): Float = (0.08f + LocalFrostOpacity.current * 0.92f).coerceIn(0.10f, 0.97f)
+
+@Composable
+fun rememberCardGlassOpacity(): Float = (0.04f + LocalFrostOpacity.current * 0.94f).coerceIn(0.06f, 0.95f)

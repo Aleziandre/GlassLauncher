@@ -42,13 +42,15 @@ class RadialDialOverlayView(
     context: Context,
     private val rawAnchorX: Float,
     private val rawAnchorY: Float,
-    private val shortcuts: List<DialShortcutItem>,
-    private val appIcons: Map<String, Drawable>,
+    shortcuts: List<DialShortcutItem>,
+    appIcons: Map<String, Drawable>,
     private val palette: GlassPalette,
-    private val frostOpacity: Float,
+    private val dialOpacity: Float,
     private val animationSpeed: Float = 1.0f,
     private val reducedMotion: Boolean = false,
     private val headerCaption: String? = null,
+    private val holdMenuEnabled: Boolean = false,
+    private val onLongPress: ((DialShortcutItem) -> Unit)? = null,
     private val onActivate: (DialShortcutItem) -> Unit,
     private val onDismiss: () -> Unit
 ) : View(context) {
@@ -56,17 +58,30 @@ class RadialDialOverlayView(
     private val density = resources.displayMetrics.density
     private fun dp(v: Float): Float = v * density
 
+    private var shortcutsList: List<DialShortcutItem> = shortcuts
+    private var appIconMap: Map<String, Drawable> = appIcons
+    private val clampedOpacity: Float get() = dialOpacity.coerceIn(0.15f, 1.0f)
+
     private var openProgress: Float = 0f
     private var hoveredIndex: Int = -1
+    private val hoverWeights = FloatArray(12)
     var isLatchedForTap: Boolean = false
         private set
 
+    // Hold-to-open-options state for Recent Apps
+    private var holdTargetIdx: Int = -1
+    private var holdDownX: Float = 0f
+    private var holdDownY: Float = 0f
+    private var holdProgress: Float = 0f
+    private var longPressConsumed: Boolean = false
+    private var isDismissing: Boolean = false
+
     private val isDualRing: Boolean
-        get() = shortcuts.size > 5
+        get() = shortcutsList.size > 5
     private val innerRingCount: Int
-        get() = if (isDualRing) shortcuts.size / 2 else shortcuts.size
+        get() = if (isDualRing) shortcutsList.size / 2 else shortcutsList.size
     private val outerRingCount: Int
-        get() = if (isDualRing) shortcuts.size - innerRingCount else 0
+        get() = if (isDualRing) shortcutsList.size - innerRingCount else 0
 
     // Computed geometry in local view coordinates
     private var cx: Float = rawAnchorX
@@ -85,6 +100,10 @@ class RadialDialOverlayView(
     private val tickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val wedgeFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val wedgeStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val holdArcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
     private val centerFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val centerRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val glyphPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -96,14 +115,17 @@ class RadialDialOverlayView(
     private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
         typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        setShadowLayer(dp(3f), 0f, dp(1f), Color.argb(140, 0, 0, 0))
     }
     private val arcTitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
         typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        setShadowLayer(dp(3f), 0f, dp(1f), Color.argb(140, 0, 0, 0))
     }
     private val centerSubPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
         typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        setShadowLayer(dp(2.5f), 0f, dp(1f), Color.argb(120, 0, 0, 0))
     }
 
     private val accentArgb = palette.accent.toArgb()
@@ -112,13 +134,16 @@ class RadialDialOverlayView(
     private val scrimArgb = palette.scrimColor.toArgb()
 
     private val openAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-        duration = if (reducedMotion) 80L else (250f / animationSpeed.coerceIn(0.45f, 2.2f)).toLong().coerceIn(90L, 620L)
-        interpolator = OvershootInterpolator(1.06f)
+        duration = if (reducedMotion) 80L else (260f / animationSpeed.coerceIn(0.45f, 2.2f)).toLong().coerceIn(90L, 620L)
+        interpolator = OvershootInterpolator(1.08f)
         addUpdateListener { anim ->
             openProgress = (anim.animatedValue as Float).coerceAtLeast(0f)
             invalidate()
         }
     }
+
+    private var dismissAnimator: ValueAnimator? = null
+    private var holdAnimator: ValueAnimator? = null
 
     init {
         isClickable = true
@@ -138,6 +163,84 @@ class RadialDialOverlayView(
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
         openAnimator.cancel()
+        dismissAnimator?.cancel()
+        holdAnimator?.cancel()
+    }
+
+    fun updateShortcutsLive(newShortcuts: List<DialShortcutItem>, newIcons: Map<String, Drawable>) {
+        shortcutsList = newShortcuts
+        appIconMap = newIcons
+        hoveredIndex = -1
+        hoverWeights.fill(0f)
+        cancelHoldGesture()
+        computeGeometry(width.toFloat(), height.toFloat())
+        invalidate()
+    }
+
+    fun animateDismiss(onEnd: () -> Unit) {
+        if (isDismissing) return
+        isDismissing = true
+        cancelHoldGesture()
+        openAnimator.cancel()
+        if (reducedMotion || openProgress <= 0.05f) {
+            onEnd()
+            return
+        }
+        val start = openProgress.coerceIn(0f, 1f)
+        dismissAnimator = ValueAnimator.ofFloat(start, 0f).apply {
+            duration = (150f / animationSpeed.coerceIn(0.45f, 2.2f)).toLong().coerceIn(70L, 300L)
+            addUpdateListener { anim ->
+                openProgress = (anim.animatedValue as Float).coerceAtLeast(0f)
+                invalidate()
+            }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    onEnd()
+                }
+            })
+            start()
+        }
+    }
+
+    private fun startHoldGesture(idx: Int, x: Float, y: Float) {
+        if (!holdMenuEnabled || onLongPress == null || idx < 0 || idx >= shortcutsList.size) return
+        cancelHoldGesture()
+        holdTargetIdx = idx
+        holdDownX = x
+        holdDownY = y
+        longPressConsumed = false
+        holdAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 380L
+            addUpdateListener { anim ->
+                holdProgress = (anim.animatedValue as Float).coerceIn(0f, 1f)
+                invalidate()
+            }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                private var cancelled = false
+                override fun onAnimationCancel(animation: android.animation.Animator) {
+                    cancelled = true
+                }
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    if (!cancelled && holdTargetIdx in shortcutsList.indices) {
+                        longPressConsumed = true
+                        holdProgress = 0f
+                        val targetItem = shortcutsList[holdTargetIdx]
+                        holdTargetIdx = -1
+                        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                        invalidate()
+                        onLongPress.invoke(targetItem)
+                    }
+                }
+            })
+            start()
+        }
+    }
+
+    private fun cancelHoldGesture() {
+        holdAnimator?.cancel()
+        holdAnimator = null
+        holdTargetIdx = -1
+        holdProgress = 0f
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
@@ -213,10 +316,10 @@ class RadialDialOverlayView(
         invalidate()
     }
 
-    fun getHoveredShortcut(): DialShortcutItem? = shortcuts.getOrNull(hoveredIndex)
+    fun getHoveredShortcut(): DialShortcutItem? = shortcutsList.getOrNull(hoveredIndex)
 
     private fun updateLocalPointer(x: Float, y: Float): Int {
-        if (shortcuts.isEmpty()) return -1
+        if (shortcutsList.isEmpty()) return -1
         val dx = x - cx
         val dy = y - cy
         val dist = hypot(dx, dy)
@@ -245,7 +348,7 @@ class RadialDialOverlayView(
                     innerRingCount + slot
                 }
             } else {
-                ((clamped / absSweep) * shortcuts.size).toInt().coerceIn(0, shortcuts.lastIndex)
+                ((clamped / absSweep) * shortcutsList.size).toInt().coerceIn(0, shortcutsList.lastIndex)
             }
         } else {
             -1
@@ -270,25 +373,47 @@ class RadialDialOverlayView(
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (!isLatchedForTap) return true
+        if (!isLatchedForTap || isDismissing) return true
         when (event.action) {
-            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
-                updateLocalPointer(event.x, event.y)
+            MotionEvent.ACTION_DOWN -> {
+                longPressConsumed = false
+                val idx = updateLocalPointer(event.x, event.y)
+                if (idx != -1 && holdMenuEnabled && onLongPress != null) {
+                    startHoldGesture(idx, event.x, event.y)
+                }
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (longPressConsumed) return true
+                val idx = updateLocalPointer(event.x, event.y)
+                if (holdTargetIdx != -1) {
+                    val movedDist = hypot(event.x - holdDownX, event.y - holdDownY)
+                    if (idx != holdTargetIdx || movedDist > dp(16f)) {
+                        cancelHoldGesture()
+                    }
+                }
                 return true
             }
             MotionEvent.ACTION_UP -> {
+                val consumed = longPressConsumed
+                cancelHoldGesture()
+                longPressConsumed = false
+                if (consumed) return true
+
                 val idx = updateLocalPointer(event.x, event.y)
-                val item = shortcuts.getOrNull(idx)
+                val item = shortcutsList.getOrNull(idx)
                 if (item != null) {
                     performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                     onActivate(item)
                 } else {
-                    onDismiss()
+                    animateDismiss { onDismiss() }
                 }
                 return true
             }
             MotionEvent.ACTION_CANCEL -> {
-                onDismiss()
+                cancelHoldGesture()
+                longPressConsumed = false
+                animateDismiss { onDismiss() }
                 return true
             }
         }
@@ -301,9 +426,24 @@ class RadialDialOverlayView(
 
         val p = openProgress.coerceIn(0f, 1.15f)
         val alphaP = p.coerceIn(0f, 1f)
+        val op = clampedOpacity
 
-        // 1. Translucent theme-matched backdrop scrim
-        val baseScrimAlpha = (Color.alpha(scrimArgb) * 0.78f * alphaP).roundToInt().coerceIn(0, 210)
+        // Advance continuous 60/120fps hover wave weights
+        var needsNextFrame = false
+        for (i in 0 until min(shortcutsList.size, hoverWeights.size)) {
+            val target = if (i == hoveredIndex) 1f else 0f
+            val cur = hoverWeights[i]
+            val delta = target - cur
+            if (abs(delta) > 0.008f) {
+                hoverWeights[i] = if (reducedMotion) target else (cur + delta * 0.34f).coerceIn(0f, 1f)
+                needsNextFrame = true
+            } else {
+                hoverWeights[i] = target
+            }
+        }
+
+        // 1. Translucent theme-matched backdrop scrim scaled clearly with dialOpacity
+        val baseScrimAlpha = (Color.alpha(scrimArgb) * (0.18f + op * 0.64f) * alphaP).roundToInt().coerceIn(0, 215)
         scrimPaint.color = withAlpha(scrimArgb, baseScrimAlpha)
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), scrimPaint)
 
@@ -322,7 +462,7 @@ class RadialDialOverlayView(
             val rad = Math.toRadians(deg.toDouble())
             val isMajor = i % 8 == 0
             val len = if (isMajor) dp(7f) else dp(4f)
-            tickPaint.color = withAlpha(accentArgb, ((if (isMajor) 140 else 65) * alphaP).roundToInt())
+            tickPaint.color = withAlpha(accentArgb, ((if (isMajor) 165 else 82) * alphaP).roundToInt())
             canvas.drawLine(
                 cx + (tickInner * cos(rad)).toFloat(),
                 cy + (tickInner * sin(rad)).toFloat(),
@@ -345,11 +485,11 @@ class RadialDialOverlayView(
         }
         arcTitlePaint.textSize = dp(9.2f)
         arcTitlePaint.letterSpacing = 0.16f
-        arcTitlePaint.color = withAlpha(textArgb, (190 * alphaP).roundToInt())
+        arcTitlePaint.color = withAlpha(textArgb, (220 * alphaP).roundToInt())
         val caption = headerCaption ?: if (isLatchedForTap) "TAP A SHORTCUT" else "PRESET DIAL · SLIDE OR TAP"
         canvas.drawTextOnPath(caption, arcLabelPath, 0f, 0f, arcTitlePaint)
 
-        // 3. Outer Unified Curved Glass Tray
+        // 3. Outer Unified Curved Glass Tray (responds dramatically across full Dial Opacity slider!)
         val trayPadR = dp(6f)
         val trayPadAngle = if (sweepAngleDeg >= 0f) 2.5f else -2.5f
         val trayPath = buildAnnularWedgePath(
@@ -360,16 +500,16 @@ class RadialDialOverlayView(
             startDeg = startAngleDeg - trayPadAngle,
             sweepDeg = sweepAngleDeg + trayPadAngle * 2f
         )
-        val trayAlpha = ((130 + frostOpacity * 85f) * alphaP).roundToInt().coerceIn(0, 225)
+        val trayAlpha = ((28f + op * 198f) * alphaP).roundToInt().coerceIn(0, 232)
         trayFillPaint.color = withAlpha(cardArgb, trayAlpha)
-        trayStrokePaint.strokeWidth = dp(1.1f)
-        trayStrokePaint.color = withAlpha(accentArgb, (72 * alphaP).roundToInt())
+        trayStrokePaint.strokeWidth = dp(1.2f)
+        trayStrokePaint.color = withAlpha(accentArgb, ((75f + op * 45f) * alphaP).roundToInt().coerceIn(0, 180))
         canvas.drawPath(trayPath, trayFillPaint)
         canvas.drawPath(trayPath, trayStrokePaint)
 
         // 4. Subtle Dashed Radial Spokes
         spokePaint.strokeWidth = dp(1f)
-        spokePaint.color = withAlpha(accentArgb, (68 * alphaP).roundToInt())
+        spokePaint.color = withAlpha(accentArgb, (78 * alphaP).roundToInt())
         val spokeCount = innerRingCount.coerceAtLeast(1)
         val spokeStep = sweepAngleDeg / spokeCount
         for (i in 0 until spokeCount) {
@@ -411,7 +551,7 @@ class RadialDialOverlayView(
             drawWedgeBand(
                 canvas = canvas,
                 startIdx = 0,
-                count = shortcuts.size,
+                count = shortcutsList.size,
                 r0 = animInnerR,
                 r1 = animOuterR,
                 alphaP = alphaP,
@@ -424,17 +564,18 @@ class RadialDialOverlayView(
         for (ring in 1..2) {
             val r = hubR + dp(7f * ring) * alphaP
             centerRingPaint.strokeWidth = dp(1.2f)
-            centerRingPaint.color = withAlpha(accentArgb, ((85 - ring * 28) * alphaP).roundToInt().coerceAtLeast(0))
+            centerRingPaint.color = withAlpha(accentArgb, ((92 - ring * 28) * alphaP).roundToInt().coerceAtLeast(0))
             canvas.drawCircle(cx, cy, r, centerRingPaint)
         }
 
+        val hubOuterAlpha = ((64f + op * 184f) * alphaP).roundToInt().coerceIn(0, 248)
         centerFillPaint.shader = RadialGradient(
             cx,
             cy,
             hubR,
             intArrayOf(
-                withAlpha(accentArgb, (55 * alphaP).roundToInt()),
-                withAlpha(cardArgb, (242 * alphaP).roundToInt())
+                withAlpha(accentArgb, ((36f + op * 40f) * alphaP).roundToInt().coerceIn(0, 120)),
+                withAlpha(cardArgb, hubOuterAlpha)
             ),
             null,
             Shader.TileMode.CLAMP
@@ -443,23 +584,36 @@ class RadialDialOverlayView(
         centerFillPaint.shader = null
 
         centerRingPaint.strokeWidth = dp(2.2f)
-        centerRingPaint.color = withAlpha(accentArgb, (230 * alphaP).roundToInt())
+        centerRingPaint.color = withAlpha(accentArgb, (235 * alphaP).roundToInt())
         canvas.drawCircle(cx, cy, hubR, centerRingPaint)
 
+        // Hold-to-open-options sweeping accent ring around the hub
+        if (holdProgress > 0.01f) {
+            holdArcPaint.strokeWidth = dp(3.4f)
+            holdArcPaint.color = withAlpha(accentArgb, (255 * alphaP).roundToInt())
+            val hr = hubR + dp(4.5f)
+            canvas.drawArc(RectF(cx - hr, cy - hr, cx + hr, cy + hr), -90f, holdProgress * 360f, false, holdArcPaint)
+        }
+
         centerRingPaint.strokeWidth = dp(1f)
-        centerRingPaint.color = withAlpha(textArgb, (90 * alphaP).roundToInt())
+        centerRingPaint.color = withAlpha(textArgb, (105 * alphaP).roundToInt())
         canvas.drawCircle(cx, cy, hubR - dp(5f), centerRingPaint)
 
-        val hoveredItem = shortcuts.getOrNull(hoveredIndex)
+        val hoveredItem = shortcutsList.getOrNull(hoveredIndex)
         centerSubPaint.textSize = dp(if (hoveredItem != null) 8.3f else 10f)
-        centerSubPaint.color = withAlpha(if (hoveredItem != null) accentArgb else textArgb, (245 * alphaP).roundToInt())
+        centerSubPaint.color = withAlpha(if (hoveredItem != null) accentArgb else textArgb, (250 * alphaP).roundToInt())
         val centerLabel = when {
+            holdProgress > 0.1f -> "HOLD…"
             hoveredItem != null -> hoveredItem.label.uppercase().take(8)
             isLatchedForTap -> "✕"
             else -> "◎"
         }
         val textOffsetY = (centerSubPaint.descent() + centerSubPaint.ascent()) * 0.5f
         canvas.drawText(centerLabel, cx, cy - textOffsetY, centerSubPaint)
+
+        if (needsNextFrame) {
+            postInvalidateOnAnimation()
+        }
     }
 
     private fun drawWedgeBand(
@@ -472,50 +626,22 @@ class RadialDialOverlayView(
         compact: Boolean
     ) {
         if (count <= 0) return
+        val op = clampedOpacity
         val perSweep = sweepAngleDeg / count
         val gapDeg = if (sweepAngleDeg >= 0f) 1.8f else -1.8f
 
         for (i in 0 until count) {
             val globalIdx = startIdx + i
-            val item = shortcuts.getOrNull(globalIdx) ?: continue
-            val isHovered = globalIdx == hoveredIndex
+            val item = shortcutsList.getOrNull(globalIdx) ?: continue
+            val hFrac = if (globalIdx < hoverWeights.size) hoverWeights[globalIdx] else if (globalIdx == hoveredIndex) 1f else 0f
+            val isHoldTarget = globalIdx == holdTargetIdx && holdProgress > 0.01f
             val wStart = startAngleDeg + perSweep * i + gapDeg * 0.5f
             val wSweep = perSweep - gapDeg
-            val popOut = if (isHovered) dp(6f) else 0f
+            val popOut = dp(7.5f) * hFrac + (if (isHoldTarget) dp(4f) * holdProgress else 0f)
             val wInner = r0 + popOut * 0.35f
             val wOuter = r1 + popOut
 
             val wedgePath = buildAnnularWedgePath(cx, cy, wInner, wOuter, wStart, wSweep)
-
-            if (isHovered) {
-                val midDeg = wStart + wSweep * 0.5f
-                val midRad = Math.toRadians(midDeg.toDouble())
-                val midRadR = (wInner + wOuter) * 0.5f
-                val gx = cx + (midRadR * cos(midRad)).toFloat()
-                val gy = cy + (midRadR * sin(midRad)).toFloat()
-                wedgeFillPaint.shader = RadialGradient(
-                    gx,
-                    gy,
-                    dp(56f),
-                    intArrayOf(
-                        withAlpha(accentArgb, (115 * alphaP).roundToInt()),
-                        withAlpha(cardArgb, (235 * alphaP).roundToInt())
-                    ),
-                    null,
-                    Shader.TileMode.CLAMP
-                )
-                wedgeStrokePaint.strokeWidth = dp(2.0f)
-                wedgeStrokePaint.color = withAlpha(accentArgb, (240 * alphaP).roundToInt())
-            } else {
-                wedgeFillPaint.shader = null
-                val cardAlpha = ((175 + frostOpacity * 60f) * alphaP).roundToInt().coerceIn(0, 238)
-                wedgeFillPaint.color = withAlpha(cardArgb, cardAlpha)
-                wedgeStrokePaint.strokeWidth = dp(1.0f)
-                wedgeStrokePaint.color = withAlpha(textArgb, (55 * alphaP).roundToInt())
-            }
-
-            canvas.drawPath(wedgePath, wedgeFillPaint)
-            canvas.drawPath(wedgePath, wedgeStrokePaint)
 
             val midDeg = wStart + wSweep * 0.5f
             val midRad = Math.toRadians(midDeg.toDouble())
@@ -523,13 +649,42 @@ class RadialDialOverlayView(
             val wx = cx + (midRadR * cos(midRad)).toFloat()
             val wy = cy + (midRadR * sin(midRad)).toFloat()
 
+            val baseFillA = ((38f + op * 200f) * alphaP).roundToInt().coerceIn(0, 240)
+            if (hFrac > 0.02f || isHoldTarget) {
+                val glowFactor = hFrac.coerceAtLeast(if (isHoldTarget) holdProgress else 0f)
+                wedgeFillPaint.shader = RadialGradient(
+                    wx,
+                    wy,
+                    dp(58f),
+                    intArrayOf(
+                        withAlpha(accentArgb, ((38f + 98f * glowFactor) * alphaP).roundToInt().coerceIn(0, 180)),
+                        withAlpha(cardArgb, ((baseFillA + (240 - baseFillA) * 0.48f * glowFactor)).roundToInt().coerceIn(0, 242))
+                    ),
+                    null,
+                    Shader.TileMode.CLAMP
+                )
+                wedgeStrokePaint.strokeWidth = dp(1.1f + 1.15f * glowFactor)
+                wedgeStrokePaint.color = withAlpha(
+                    accentArgb,
+                    ((95f + 150f * glowFactor) * alphaP).roundToInt().coerceIn(0, 250)
+                )
+            } else {
+                wedgeFillPaint.shader = null
+                wedgeFillPaint.color = withAlpha(cardArgb, baseFillA)
+                wedgeStrokePaint.strokeWidth = dp(1.05f)
+                wedgeStrokePaint.color = withAlpha(textArgb, ((64f + op * 32f) * alphaP).roundToInt().coerceIn(0, 120))
+            }
+
+            canvas.drawPath(wedgePath, wedgeFillPaint)
+            canvas.drawPath(wedgePath, wedgeStrokePaint)
+
             val iconSize = dp(if (compact) 18f else 22f)
             val iconCenterY = wy - dp(if (compact) 5.5f else 7f)
-            val tint = if (isHovered) accentArgb else textArgb
+            val tint = if (hFrac > 0.45f || isHoldTarget) accentArgb else textArgb
 
-            val appDrawable = if (item.kind == DialShortcutKind.APP) appIcons[item.target] else null
+            val appDrawable = if (item.kind == DialShortcutKind.APP) appIconMap[item.target] else null
             if (appDrawable != null) {
-                val half = (iconSize * 0.54f).roundToInt()
+                val half = (iconSize * (0.54f + 0.08f * hFrac)).roundToInt()
                 appDrawable.setBounds(
                     (wx - half).roundToInt(),
                     (iconCenterY - half).roundToInt(),
@@ -544,13 +699,13 @@ class RadialDialOverlayView(
                     item = item,
                     x = wx,
                     y = iconCenterY,
-                    radius = iconSize * 0.45f,
+                    radius = iconSize * (0.45f + 0.06f * hFrac),
                     color = withAlpha(tint, (255 * alphaP).roundToInt())
                 )
             }
 
             labelPaint.textSize = dp(if (compact) 7.8f else 9.2f)
-            labelPaint.color = withAlpha(if (isHovered) accentArgb else textArgb, (240 * alphaP).roundToInt())
+            labelPaint.color = withAlpha(if (hFrac > 0.45f || isHoldTarget) accentArgb else textArgb, (245 * alphaP).roundToInt())
             val maxChars = if (compact) 7 else 9
             val shortLabel = item.label.uppercase().let { if (it.length > maxChars) it.take(maxChars - 1) + "…" else it }
             canvas.drawText(shortLabel, wx, wy + dp(if (compact) 12.5f else 15f), labelPaint)

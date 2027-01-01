@@ -56,6 +56,7 @@ import com.glasslauncher.app.data.AppNotificationItem
 import com.glasslauncher.app.data.InstalledApp
 import com.glasslauncher.app.ui.theme.GlassSurface
 import com.glasslauncher.app.ui.theme.LocalGlassPalette
+import com.glasslauncher.app.ui.theme.rememberSheetGlassOpacity
 
 @Composable
 fun AppContextDialog(
@@ -114,7 +115,7 @@ fun AppContextDialog(
                 .clickable(enabled = false, onClick = {}),
             shape = RoundedCornerShape(28.dp),
             baseTint = palette.dialogBaseTint,
-            opacity = 0.94f,
+            opacity = rememberSheetGlassOpacity(),
             cornerRadiusHint = 28.dp
         ) {
             Column(

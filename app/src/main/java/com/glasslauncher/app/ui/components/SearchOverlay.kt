@@ -30,7 +30,7 @@ import androidx.compose.material.icons.outlined.AddTask
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Description
-import androidx.compose.material.icons.outlined.NoteAdd
+import androidx.compose.material.icons.automirrored.outlined.NoteAdd
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.HorizontalDivider
@@ -67,6 +67,8 @@ import com.glasslauncher.app.data.NoteItem
 import com.glasslauncher.app.data.TaskItem
 import com.glasslauncher.app.ui.theme.GlassSurface
 import com.glasslauncher.app.ui.theme.LocalGlassPalette
+import com.glasslauncher.app.ui.theme.rememberCardGlassOpacity
+import com.glasslauncher.app.ui.theme.rememberSheetGlassOpacity
 
 /**
  * Unified Smart Search Overlay:
@@ -176,7 +178,7 @@ fun SearchOverlay(
                 modifier = Modifier.fillMaxWidth(),
                 shape = CircleShape,
                 baseTint = palette.dialogBaseTint,
-                opacity = 0.94f,
+                opacity = rememberSheetGlassOpacity(),
                 cornerRadiusHint = 28.dp
             ) {
                 Row(
@@ -247,7 +249,7 @@ fun SearchOverlay(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(22.dp),
                     baseTint = palette.dialogBaseTint,
-                    opacity = 0.90f,
+                    opacity = rememberCardGlassOpacity(),
                     cornerRadiusHint = 22.dp
                 ) {
                     Column(
@@ -300,7 +302,7 @@ fun SearchOverlay(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(26.dp),
                 baseTint = palette.dialogBaseTint,
-                opacity = 0.92f,
+                opacity = rememberSheetGlassOpacity(),
                 cornerRadiusHint = 26.dp
             ) {
                 LazyColumn(
@@ -359,7 +361,7 @@ fun SearchOverlay(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Outlined.NoteAdd,
+                                        imageVector = Icons.AutoMirrored.Outlined.NoteAdd,
                                         contentDescription = null,
                                         tint = palette.accent,
                                         modifier = Modifier.size(16.dp)

@@ -70,7 +70,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.glasslauncher.app.BuildConfig
 import com.glasslauncher.app.data.AppAlignment
+import com.glasslauncher.app.data.AppBubbleStyle
 import com.glasslauncher.app.data.AppSortOrder
+import com.glasslauncher.app.data.BubbleWindowLaunchMode
 import com.glasslauncher.app.data.ClockStyle
 import com.glasslauncher.app.data.DialShortcutItem
 import com.glasslauncher.app.data.DialShortcutKind
@@ -81,6 +83,7 @@ import com.glasslauncher.app.data.IconStyleOption
 import com.glasslauncher.app.data.InstalledApp
 import com.glasslauncher.app.data.LauncherSettings
 import com.glasslauncher.app.data.QuickActionType
+import com.glasslauncher.app.data.RecentAppTapMode
 import com.glasslauncher.app.data.RowDensityOption
 import com.glasslauncher.app.data.SurfaceEffect
 import com.glasslauncher.app.data.SwipeDownAction
@@ -88,6 +91,7 @@ import com.glasslauncher.app.data.UpdateCheckResult
 import com.glasslauncher.app.data.UpdateChecker
 import com.glasslauncher.app.ui.theme.GlassSurface
 import com.glasslauncher.app.ui.theme.LocalGlassPalette
+import com.glasslauncher.app.ui.theme.rememberSheetGlassOpacity
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.UUID
@@ -177,7 +181,7 @@ fun FrostSettingsPopover(
                 .clickable(enabled = false, onClick = {}),
             shape = RoundedCornerShape(28.dp),
             baseTint = palette.dialogBaseTint,
-            opacity = 0.96f,
+            opacity = rememberSheetGlassOpacity(),
             cornerRadiusHint = 28.dp
         ) {
             Column(
@@ -673,9 +677,122 @@ fun FrostSettingsPopover(
                                 label = "Dial Opacity",
                                 valueText = "${(settings.floatingBubbleOpacity * 100).roundToInt()}%",
                                 value = settings.floatingBubbleOpacity,
-                                range = 0.35f..1.0f,
+                                range = 0.15f..1.0f,
                                 onValueChange = onUpdateFloatingBubbleOpacity
                             )
+
+                            HorizontalDivider(color = palette.secondaryTextOnCard.copy(alpha = 0.16f))
+
+                            // Native Android-style App Bubbles (Underlying App Remains Visible)
+                            SectionLabel("Native App Bubbles (Background App Visible)")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                AppBubbleStyle.entries.forEach { style ->
+                                    ChoicePill(
+                                        label = style.displayName,
+                                        selected = settings.appBubbleStyle == style,
+                                        onClick = { onUpdateSettings { it.copy(appBubbleStyle = style) } },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = settings.appBubbleStyle.subtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.secondaryTextOnCard
+                            )
+
+                            SectionLabel("Bubble Window Launch Mode")
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                BubbleWindowLaunchMode.entries.forEach { mode ->
+                                    ChoicePill(
+                                        label = mode.displayName,
+                                        selected = settings.bubbleWindowLaunchMode == mode,
+                                        onClick = { onUpdateSettings { it.copy(bubbleWindowLaunchMode = mode) } }
+                                    )
+                                }
+                            }
+                            Text(
+                                text = settings.bubbleWindowLaunchMode.subtitle,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.secondaryTextOnCard
+                            )
+
+                            val bubbleContext = LocalContext.current
+                            val freeformEnabled = remember {
+                                bubbleContext.packageManager.hasSystemFeature(
+                                    android.content.pm.PackageManager.FEATURE_FREEFORM_WINDOW_MANAGEMENT
+                                ) || runCatching {
+                                    android.provider.Settings.Global.getInt(
+                                        bubbleContext.contentResolver,
+                                        "enable_freeform_support",
+                                        0
+                                    ) == 1
+                                }.getOrDefault(false)
+                            }
+                            PermissionStatusRow(
+                                title = "Freeform Pop-Up Windows",
+                                subtitle = if (freeformEnabled) {
+                                    "Freeform Pop-Up Active · Underlying app stays visible"
+                                } else {
+                                    "Enable Freeform Windows in Developer Options"
+                                },
+                                granted = freeformEnabled,
+                                onClick = {
+                                    val devIntent = android.content.Intent(
+                                        android.provider.Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS
+                                    ).apply { addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK) }
+                                    runCatching { bubbleContext.startActivity(devIntent) }.onFailure {
+                                        val fallback = android.content.Intent(
+                                            android.provider.Settings.ACTION_SETTINGS
+                                        ).apply { addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK) }
+                                        runCatching { bubbleContext.startActivity(fallback) }
+                                    }
+                                }
+                            )
+
+                            HorizontalDivider(color = palette.secondaryTextOnCard.copy(alpha = 0.16f))
+
+                            // Floating Recent Apps Controls
+                            SectionLabel("Floating Recent Apps")
+                            ToggleRow(
+                                label = "Show Recent Apps wedge in Quick Control Dial",
+                                checked = settings.showRecentsInQuickDial,
+                                onCheckedChange = { v -> onUpdateSettings { it.copy(showRecentsInQuickDial = v) } }
+                            )
+                            ToggleRow(
+                                label = "Press & hold recent apps for Close & App Info",
+                                checked = settings.floatingRecentsHoldOptions,
+                                onCheckedChange = { v -> onUpdateSettings { it.copy(floatingRecentsHoldOptions = v) } }
+                            )
+                            SliderRow(
+                                label = "Max Recent Apps in Dial",
+                                valueText = "${settings.floatingRecentsMaxCount} apps",
+                                value = settings.floatingRecentsMaxCount.toFloat(),
+                                range = 4f..10f,
+                                onValueChange = { v ->
+                                    onUpdateSettings { it.copy(floatingRecentsMaxCount = v.roundToInt().coerceIn(4, 10)) }
+                                }
+                            )
+                            SectionLabel("Recent App Tap Action")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                RecentAppTapMode.entries.forEach { tapMode ->
+                                    ChoicePill(
+                                        label = tapMode.displayName,
+                                        selected = settings.floatingRecentsTapMode == tapMode,
+                                        onClick = { onUpdateSettings { it.copy(floatingRecentsTapMode = tapMode) } },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
 
                             HorizontalDivider(color = palette.secondaryTextOnCard.copy(alpha = 0.16f))
 

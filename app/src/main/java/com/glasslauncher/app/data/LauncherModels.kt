@@ -197,10 +197,31 @@ data class DialShortcutItem(
 
 @Serializable
 enum class AnimationStyle(val displayName: String, val subtitle: String) {
-    FLUID_SPRING("Fluid Spring", "Silky iOS & Material spring physics"),
+    FLUID_SPRING("Fluid Spring", "Balanced iOS & Material spring physics"),
+    LIQUID_BOUNCE("Liquid Bounce", "Playful tactile elasticity & micro-overshoot"),
+    VELVET_GLIDE("Velvet Glide", "Cinema-smooth quintic deceleration & parallax"),
     SILKY_EASE("Silky Ease", "Ultra-smooth decelerated glide"),
-    SNAPPY("Snappy", "Crisp, quick transitions"),
-    MINIMAL("Minimal", "Subtle low-motion fades")
+    SNAPPY("Snappy", "Crisp, instant high-stiffness response"),
+    MINIMAL("Minimal", "Subtle low-motion crossfades")
+}
+
+@Serializable
+enum class AppBubbleStyle(val displayName: String, val subtitle: String) {
+    NATIVE_BUBBLE_BAR("Native Bubble Bar", "Top bubble row + floating window (background app stays visible)"),
+    EDGE_FLOATING_ORB("Edge Floating Orb", "Compact draggable circle docked to screen edge")
+}
+
+@Serializable
+enum class BubbleWindowLaunchMode(val displayName: String, val subtitle: String) {
+    FREEFORM_POPUP("Floating Pop-Up", "Opens in floating window bounds so underlying app stays visible"),
+    ADJACENT_SPLIT("Adjacent / Split", "Opens alongside active app without duplicating tasks"),
+    FULL_SCREEN_SWITCH("Quick Switch", "Switches full-screen while keeping top bubble bar visible")
+}
+
+@Serializable
+enum class RecentAppTapMode(val displayName: String) {
+    SWITCH_APP("Switch to App"),
+    OPEN_AS_BUBBLE("Open as Bubble")
 }
 
 @Serializable
@@ -243,6 +264,13 @@ data class LauncherSettings(
     val floatingBubbleEnabled: Boolean = false,
     val floatingBubbleOpacity: Float = 0.82f,
     val dialShortcuts: List<DialShortcutItem> = defaultDialShortcuts(),
+    val appBubbleStyle: AppBubbleStyle = AppBubbleStyle.NATIVE_BUBBLE_BAR,
+    val bubbleWindowLaunchMode: BubbleWindowLaunchMode = BubbleWindowLaunchMode.FREEFORM_POPUP,
+    val pinnedBubblePackages: List<String> = emptyList(),
+    val showRecentsInQuickDial: Boolean = true,
+    val floatingRecentsHoldOptions: Boolean = true,
+    val floatingRecentsMaxCount: Int = 6,
+    val floatingRecentsTapMode: RecentAppTapMode = RecentAppTapMode.SWITCH_APP,
     // One-Handed Ergonomics & Accessibility
     val leftHandedMode: Boolean = false,
     val alphabetRailHeightFraction: Float = 0.50f,

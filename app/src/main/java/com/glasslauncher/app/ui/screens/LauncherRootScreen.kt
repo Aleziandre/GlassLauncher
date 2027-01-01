@@ -277,17 +277,16 @@ fun LauncherRootScreen(
                     userScrollEnabled = !isOverlayOpen,
                     beyondViewportPageCount = 1
                 ) { page ->
-                    val pageOffset = (
-                        (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
-                        ).absoluteValue.coerceIn(0f, 1f)
+                    val signedOffset = (pagerState.currentPage - page) + pagerState.currentPageOffsetFraction
+                    val pageTransform = motionConfig.computePagerTransform(signedOffset)
                     val pageModifier = if (reducedMotion) {
                         Modifier
                     } else {
                         Modifier.graphicsLayer {
-                            val scale = 1f - (pageOffset * 0.04f)
-                            scaleX = scale
-                            scaleY = scale
-                            alpha = 1f - (pageOffset * 0.32f)
+                            scaleX = pageTransform.scale
+                            scaleY = pageTransform.scale
+                            alpha = pageTransform.alpha
+                            translationX = size.width * pageTransform.translationXFraction
                         }
                     }
 

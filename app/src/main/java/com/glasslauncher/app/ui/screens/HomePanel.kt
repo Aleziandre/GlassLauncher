@@ -14,6 +14,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -46,6 +47,7 @@ import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Wallpaper
@@ -69,6 +71,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -107,14 +110,17 @@ import com.glasslauncher.app.ui.components.triggerLauncherHaptic
 import com.glasslauncher.app.ui.theme.GlassSurface
 import com.glasslauncher.app.ui.theme.LocalFrostOpacity
 import com.glasslauncher.app.ui.theme.LocalGlassPalette
+import com.glasslauncher.app.ui.theme.LocalMotionConfig
 import com.glasslauncher.app.ui.theme.LocalSurfaceEffect
+import com.glasslauncher.app.ui.theme.fluentPressScale
+import com.glasslauncher.app.ui.theme.rememberCardGlassOpacity
 import com.glasslauncher.app.viewmodel.LauncherUiState
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private sealed class AppListItem {
-    data class SectionHeader(val letter: Char) : AppListItem()
+    data class SectionHeader(val letter: Char, val occurrenceIndex: Int = 0) : AppListItem()
     data class AppRow(val app: InstalledApp, val letter: Char) : AppListItem()
 }
 
@@ -146,6 +152,7 @@ fun HomePanel(
     val palette = LocalGlassPalette.current
     val frostOpacity = LocalFrostOpacity.current
     val surfaceEffect = LocalSurfaceEffect.current
+    val motionConfig = LocalMotionConfig.current
     val context = LocalContext.current
     val view = LocalView.current
     val listState = rememberLazyListState()
@@ -268,13 +275,16 @@ fun HomePanel(
     // Build flattened All Apps list with inline Letter Section Headers before the first app of each letter
     val flattenedAppItems: List<AppListItem> = remember(uiState.visibleApps, settings.showAppSectionHeaders) {
         val result = mutableListOf<AppListItem>()
+        val letterCounts = HashMap<Char, Int>()
         var lastLetter: Char? = null
         uiState.visibleApps.forEach { app ->
             val letter = app.label.firstOrNull()?.uppercaseChar()?.let {
                 if (it in 'A'..'Z') it else '#'
             } ?: '#'
             if (settings.showAppSectionHeaders && letter != lastLetter) {
-                result.add(AppListItem.SectionHeader(letter))
+                val occ = letterCounts.getOrDefault(letter, 0)
+                letterCounts[letter] = occ + 1
+                result.add(AppListItem.SectionHeader(letter, occ))
                 lastLetter = letter
             }
             result.add(AppListItem.AppRow(app, letter))
@@ -332,6 +342,7 @@ fun HomePanel(
             SurfaceEffect.FULL_FROST -> (frostOpacity + 0.35f).coerceAtMost(0.85f)
             else -> (frostOpacity * 0.55f).coerceIn(0f, 0.55f)
         }
+        frostOpacity > 0.38f -> ((frostOpacity - 0.38f) * 0.35f).coerceIn(0f, 0.22f)
         else -> 0f
     }
 
@@ -603,7 +614,12 @@ fun HomePanel(
                     onLongPressApp = { app ->
                         triggerLauncherHaptic(context, view, settings.hapticStrength, isHeavy = true)
                         onLongPressApp(app)
-                    }
+                    },
+                    modifier = Modifier.animateItem(
+                        fadeInSpec = null,
+                        placementSpec = if (settings.reducedMotion) null else motionConfig.intOffsetSpec(),
+                        fadeOutSpec = null
+                    )
                 )
             }
 
@@ -643,7 +659,12 @@ fun HomePanel(
                     onLongClick = {
                         triggerLauncherHaptic(context, view, settings.hapticStrength, isHeavy = true)
                         onLongPressApp(app)
-                    }
+                    },
+                    modifier = Modifier.animateItem(
+                        fadeInSpec = null,
+                        placementSpec = if (settings.reducedMotion) null else motionConfig.intOffsetSpec(),
+                        fadeOutSpec = null
+                    )
                 )
             }
 
@@ -664,7 +685,7 @@ fun HomePanel(
                 items = flattenedAppItems,
                 key = { _, item ->
                     when (item) {
-                        is AppListItem.SectionHeader -> "hdr_${item.letter}"
+                        is AppListItem.SectionHeader -> "hdr_${item.letter}_${item.occurrenceIndex}"
                         is AppListItem.AppRow -> "app_${item.app.packageName}_${item.app.activityName}"
                     }
                 }
@@ -676,7 +697,12 @@ fun HomePanel(
                             alignment = settings.appAlignment,
                             startPadding = startPadding,
                             endPadding = endPadding,
-                            textShadow = textShadow
+                            textShadow = textShadow,
+                            modifier = Modifier.animateItem(
+                                fadeInSpec = null,
+                                placementSpec = if (settings.reducedMotion) null else motionConfig.intOffsetSpec(),
+                                fadeOutSpec = null
+                            )
                         )
                     }
 
@@ -713,7 +739,12 @@ fun HomePanel(
                             onLongClick = {
                                 triggerLauncherHaptic(context, view, settings.hapticStrength, isHeavy = true)
                                 onLongPressApp(app)
-                            }
+                            },
+                            modifier = Modifier.animateItem(
+                                fadeInSpec = null,
+                                placementSpec = if (settings.reducedMotion) null else motionConfig.intOffsetSpec(),
+                                fadeOutSpec = null
+                            )
                         )
                     }
                 }
@@ -810,6 +841,45 @@ fun HomePanel(
                     .padding(horizontal = 28.dp, vertical = 14.dp)
             )
         }
+
+        // Live springy pull-down frosted capsule giving immediate tactile feedback before firing swipe-down
+        if (pullDownDistance > 6f) {
+            val pullFrac = (pullDownDistance / 72f).coerceIn(0f, 1f)
+            val isShade = settings.swipeDownAction == SwipeDownAction.NOTIFICATION_SHADE
+            GlassSurface(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = (8f + pullFrac * 24f).dp)
+                    .graphicsLayer {
+                        alpha = pullFrac
+                        scaleX = 0.78f + 0.22f * pullFrac
+                        scaleY = 0.78f + 0.22f * pullFrac
+                    },
+                shape = CircleShape,
+                baseTint = palette.dialogBaseTint,
+                opacity = rememberCardGlassOpacity().coerceAtLeast(0.45f),
+                cornerRadiusHint = 20.dp
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = if (isShade) Icons.Outlined.Notifications else Icons.Outlined.Search,
+                        contentDescription = null,
+                        tint = palette.accent,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = if (isShade) "Notifications" else "Search",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.primaryTextOnCard
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -822,13 +892,19 @@ private fun TopShortcutChip(
 ) {
     val palette = LocalGlassPalette.current
     val ink = palette.wallpaperOverlayText
+    val interactionSource = remember { MutableInteractionSource() }
 
     Row(
         modifier = Modifier
+            .fluentPressScale(interactionSource, pressedScale = 0.94f)
             .clip(CircleShape)
             .background(if (active) palette.accent else ink.copy(alpha = 0.10f))
             .border(0.75.dp, ink.copy(alpha = if (active) 0.6f else 0.22f), CircleShape)
-            .clickable(onClick = onClick)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
             .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -854,13 +930,14 @@ private fun AlphabetSectionHeaderRow(
     alignment: AppAlignment,
     startPadding: Dp,
     endPadding: Dp,
-    textShadow: Shadow
+    textShadow: Shadow,
+    modifier: Modifier = Modifier
 ) {
     val palette = LocalGlassPalette.current
     val ink = palette.wallpaperOverlayText
 
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(start = startPadding + 10.dp, end = endPadding + 12.dp, top = 14.dp, bottom = 4.dp)
             .semantics { contentDescription = "Section $letter" },
@@ -908,12 +985,13 @@ private fun ExpandableFolderBlock(
     textShadow: Shadow,
     onToggleExpand: () -> Unit,
     onLaunchApp: (InstalledApp, android.graphics.Rect?) -> Unit,
-    onLongPressApp: (InstalledApp) -> Unit
+    onLongPressApp: (InstalledApp) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val palette = LocalGlassPalette.current
 
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(start = startPadding, end = endPadding, top = 2.dp, bottom = 2.dp)
     ) {
@@ -1068,9 +1146,11 @@ private fun MinimalAppRow(
     onDismissNotification: () -> Unit,
     onCloseExpandedNotification: () -> Unit,
     onClick: (android.graphics.Rect?) -> Unit,
-    onLongClick: () -> Unit
+    onLongClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val palette = LocalGlassPalette.current
+    val interactionSource = remember { MutableInteractionSource() }
     var swipeOffset by remember(app.packageName) { mutableFloatStateOf(0f) }
     var rowBounds by remember(app.packageName) { mutableStateOf<android.graphics.Rect?>(null) }
 
@@ -1106,7 +1186,7 @@ private fun MinimalAppRow(
     }
 
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(start = startPadding, end = endPadding, top = 2.dp, bottom = 2.dp)
             .clipToBounds()
@@ -1114,6 +1194,7 @@ private fun MinimalAppRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .fluentPressScale(interactionSource, pressedScale = 0.97f)
                 .onGloballyPositioned { coords ->
                     val r = coords.boundsInWindow()
                     rowBounds = android.graphics.Rect(
@@ -1194,6 +1275,8 @@ private fun MinimalAppRow(
                     }
                 )
                 .combinedClickable(
+                    interactionSource = interactionSource,
+                    indication = androidx.compose.foundation.LocalIndication.current,
                     onClick = { onClick(rowBounds) },
                     onLongClick = onLongClick
                 )
@@ -1281,7 +1364,7 @@ private fun MinimalAppRow(
                     .padding(start = 10.dp, end = 6.dp, top = 4.dp, bottom = 8.dp),
                 shape = RoundedCornerShape(18.dp),
                 baseTint = palette.dialogBaseTint,
-                opacity = 0.90f,
+                opacity = rememberCardGlassOpacity(),
                 cornerRadiusHint = 18.dp
             ) {
                 Column(

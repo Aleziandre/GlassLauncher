@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import com.glasslauncher.app.data.BuiltInWidgetType
 import com.glasslauncher.app.ui.theme.GlassSurface
 import com.glasslauncher.app.ui.theme.LocalGlassPalette
+import com.glasslauncher.app.ui.theme.rememberSheetGlassOpacity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -143,7 +144,7 @@ fun ThemedWidgetPickerDialog(
                 .clickable(enabled = false, onClick = {}),
             shape = RoundedCornerShape(28.dp),
             baseTint = palette.dialogBaseTint,
-            opacity = 0.96f,
+            opacity = rememberSheetGlassOpacity(),
             cornerRadiusHint = 28.dp
         ) {
             Column(
