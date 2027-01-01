@@ -42,6 +42,7 @@ class MainActivity : ComponentActivity() {
     private var hasOverlayPermission by mutableStateOf(false)
     private var hasWriteSettingsPermission by mutableStateOf(false)
     private var pendingStartBubbleAfterOverlayGrant = false
+    private var pendingNavTarget by mutableStateOf<Pair<String, Long>?>(null)
 
     private val packageChangeReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -158,7 +159,7 @@ class MainActivity : ComponentActivity() {
         ) ?: pendingWidgetId
 
         if (result.resultCode == Activity.RESULT_OK && widgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
-            viewModel.addHostedAppWidgetId(widgetId)
+            addHostedWidgetWithNaturalSize(widgetId)
         } else if (widgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
             appWidgetHost.deleteAppWidgetId(widgetId)
         }
@@ -176,6 +177,7 @@ class MainActivity : ComponentActivity() {
         appWidgetManager = AppWidgetManager.getInstance(this)
         appWidgetHost = AppWidgetHost(this, APPWIDGET_HOST_ID)
         refreshSystemSpecialPermissions()
+        handleNavIntent(intent)
 
         val pkgFilter = IntentFilter().apply {
             addAction(Intent.ACTION_PACKAGE_ADDED)
@@ -199,6 +201,8 @@ class MainActivity : ComponentActivity() {
                 hasOverlayPermission = hasOverlayPermission,
                 hasWriteSettingsPermission = hasWriteSettingsPermission,
                 backupStatusMessage = backupStatusMessage,
+                pendingNavTarget = pendingNavTarget,
+                onConsumeNavTarget = { pendingNavTarget = null },
                 onBindAndroidWidget = ::bindSelectedAndroidWidget,
                 onRemoveSystemWidget = ::removeHostedWidget,
                 onPickWallpaperImage = { pickWallpaperLauncher.launch("image/*") },
@@ -236,6 +240,20 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleNavIntent(intent)
+    }
+
+    private fun handleNavIntent(intent: Intent?) {
+        val target = intent?.getStringExtra(FloatingBubbleService.EXTRA_NAV_TARGET)
+        if (!target.isNullOrBlank()) {
+            pendingNavTarget = target to System.currentTimeMillis()
+            intent.removeExtra(FloatingBubbleService.EXTRA_NAV_TARGET)
         }
     }
 
@@ -367,11 +385,29 @@ class MainActivity : ComponentActivity() {
             runCatching {
                 configureWidgetLauncher.launch(configureIntent)
             }.onFailure {
-                viewModel.addHostedAppWidgetId(widgetId)
+                addHostedWidgetWithNaturalSize(widgetId)
             }
         } else {
-            viewModel.addHostedAppWidgetId(widgetId)
+            addHostedWidgetWithNaturalSize(widgetId)
         }
+    }
+
+    private fun addHostedWidgetWithNaturalSize(widgetId: Int) {
+        val info = appWidgetManager.getAppWidgetInfo(widgetId)
+        val density = resources.displayMetrics.density.coerceAtLeast(1f)
+        val cols = when {
+            info == null -> 4
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && info.targetCellWidth > 0 ->
+                info.targetCellWidth.coerceIn(1, LauncherViewModel.GRID_COLS)
+            else -> (((info.minWidth / density) + 30f) / 86f).toInt().coerceIn(2, LauncherViewModel.GRID_COLS)
+        }
+        val rows = when {
+            info == null -> 2
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && info.targetCellHeight > 0 ->
+                info.targetCellHeight.coerceIn(1, 5)
+            else -> (((info.minHeight / density) + 30f) / 86f).toInt().coerceIn(1, 5)
+        }
+        viewModel.addHostedAppWidgetId(widgetId, preferredColSpan = cols, preferredRowSpan = rows)
     }
 
     private fun removeHostedWidget(widgetId: Int) {

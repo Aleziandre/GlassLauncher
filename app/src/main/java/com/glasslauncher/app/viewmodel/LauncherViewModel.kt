@@ -327,7 +327,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    // --- Grid Widgets Management ---
+    // --- Grid Widgets Management (Infinite-Feeling Canvas + Queue Reflow) ---
 
     fun toggleBuiltInWidget(widget: BuiltInWidgetType) {
         viewModelScope.launch {
@@ -339,56 +339,47 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     current.copy(enabledBuiltInWidgets = enabled)
                 } else {
                     enabled.add(widget)
-                    val newPlacements = if (key in current.widgetPlacements) {
-                        current.widgetPlacements
+                    val activeMap = buildActivePlacementMap(current, excludeKey = key)
+                    val colSpan = when (widget) {
+                        BuiltInWidgetType.CLOCK_WIDGET, BuiltInWidgetType.MEDIA_PLAYER -> 4
+                        else -> 2
+                    }
+                    val rowSpan = when (widget) {
+                        BuiltInWidgetType.BATTERY_STATUS,
+                        BuiltInWidgetType.QUICK_FOCUS,
+                        BuiltInWidgetType.MEDIA_PLAYER -> 1
+                        else -> 2
+                    }
+                    val saved = current.widgetPlacements[key]
+                    val placement = if (saved != null && !overlapsAny(saved, activeMap.values)) {
+                        saved
                     } else {
-                        val activeKeys = enabled.map { "builtin_${it.name}" } +
-                            current.hostedAppWidgetIds.map { "hosted_$it" }
-                        val colSpan = when (widget) {
-                            BuiltInWidgetType.CLOCK_WIDGET, BuiltInWidgetType.MEDIA_PLAYER -> 4
-                            else -> 2
-                        }
-                        val rowSpan = when (widget) {
-                            BuiltInWidgetType.BATTERY_STATUS,
-                            BuiltInWidgetType.QUICK_FOCUS,
-                            BuiltInWidgetType.MEDIA_PLAYER -> 1
-                            else -> 2
-                        }
-                        val spot = findFirstOpenSlot(
-                            placements = current.widgetPlacements.filterKeys { it in activeKeys && it != key },
-                            colSpan = colSpan,
-                            rowSpan = rowSpan
-                        )
-                        current.widgetPlacements + (
-                            key to WidgetGridPlacement(key, spot.first, spot.second, colSpan, rowSpan)
-                        )
+                        val spot = findFirstOpenSlot(activeMap, colSpan, rowSpan)
+                        WidgetGridPlacement(key, spot.first, spot.second, colSpan, rowSpan)
                     }
                     current.copy(
                         enabledBuiltInWidgets = enabled,
-                        widgetPlacements = newPlacements
+                        widgetPlacements = current.widgetPlacements + (key to placement)
                     )
                 }
             }
         }
     }
 
-    fun addHostedAppWidgetId(widgetId: Int) {
+    fun addHostedAppWidgetId(widgetId: Int, preferredColSpan: Int = 4, preferredRowSpan: Int = 2) {
         viewModelScope.launch {
             preferences.update { current ->
                 if (widgetId in current.hostedAppWidgetIds) return@update current
                 val updatedIds = current.hostedAppWidgetIds + widgetId
                 val key = "hosted_$widgetId"
-                val activeKeys = current.enabledBuiltInWidgets.map { "builtin_${it.name}" } +
-                    updatedIds.map { "hosted_$it" }
-                val spot = findFirstOpenSlot(
-                    placements = current.widgetPlacements.filterKeys { it in activeKeys && it != key },
-                    colSpan = 2,
-                    rowSpan = 2
-                )
+                val colSpan = preferredColSpan.coerceIn(1, GRID_COLS)
+                val rowSpan = preferredRowSpan.coerceIn(1, 5)
+                val activeMap = buildActivePlacementMap(current, excludeKey = key)
+                val spot = findFirstOpenSlot(activeMap, colSpan, rowSpan)
                 current.copy(
                     hostedAppWidgetIds = updatedIds,
                     widgetPlacements = current.widgetPlacements + (
-                        key to WidgetGridPlacement(key, spot.first, spot.second, 2, 2)
+                        key to WidgetGridPlacement(key, spot.first, spot.second, colSpan, rowSpan)
                     )
                 )
             }
@@ -406,28 +397,89 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    /**
+     * Moves or resizes [widgetKey] to the requested grid rect and reflows any colliding
+     * widgets cleanly above or below like a queue, guaranteeing zero overlapping widgets.
+     */
     fun updateWidgetPlacement(widgetKey: String, col: Int, row: Int, colSpan: Int, rowSpan: Int) {
         viewModelScope.launch {
             preferences.update { current ->
                 val clampedColSpan = colSpan.coerceIn(1, GRID_COLS)
-                val clampedRowSpan = rowSpan.coerceIn(1, 5)
+                val clampedRowSpan = rowSpan.coerceIn(1, 6)
                 val clampedCol = col.coerceIn(0, GRID_COLS - clampedColSpan)
                 val clampedRow = row.coerceIn(0, GRID_MAX_ROWS - clampedRowSpan)
 
-                val activeKeys = current.enabledBuiltInWidgets.map { "builtin_${it.name}" }.toSet() +
-                    current.hostedAppWidgetIds.map { "hosted_$it" }.toSet()
+                val allActive = buildActivePlacementMap(current)
+                val oldPlacement = allActive[widgetKey]
+                val others = allActive.filterKeys { it != widgetKey }
+                val target = WidgetGridPlacement(widgetKey, clampedCol, clampedRow, clampedColSpan, clampedRowSpan)
 
-                val others = current.widgetPlacements.filterKeys { it in activeKeys && it != widgetKey }
-                val candidate = WidgetGridPlacement(widgetKey, clampedCol, clampedRow, clampedColSpan, clampedRowSpan)
+                val reflowed = reflowGridQueue(
+                    moved = target,
+                    oldPlacement = oldPlacement,
+                    others = others
+                )
 
-                val finalPlacement = if (!overlapsAny(candidate, others.values)) {
-                    candidate
-                } else {
-                    val open = findNearestOpenSlot(others, clampedCol, clampedRow, clampedColSpan, clampedRowSpan)
-                    candidate.copy(col = open.first, row = open.second)
+                current.copy(widgetPlacements = current.widgetPlacements + reflowed)
+            }
+        }
+    }
+
+    /**
+     * Shifts every active widget down by [rows] so the user can effortlessly place new widgets
+     * at the very top of the canvas.
+     */
+    fun insertWidgetSpaceAtTop(rows: Int = 2) {
+        viewModelScope.launch {
+            preferences.update { current ->
+                val active = buildActivePlacementMap(current)
+                val shifted = active.mapValues { (_, p) ->
+                    p.copy(row = (p.row + rows).coerceAtMost(GRID_MAX_ROWS - p.rowSpan))
                 }
+                current.copy(widgetPlacements = current.widgetPlacements + shifted)
+            }
+        }
+    }
 
-                current.copy(widgetPlacements = current.widgetPlacements + (widgetKey to finalPlacement))
+    // --- Radial Preset Dial Shortcuts Management ---
+
+    fun addDialShortcut(item: com.glasslauncher.app.data.DialShortcutItem) {
+        viewModelScope.launch {
+            preferences.update { current ->
+                if (current.dialShortcuts.size >= 6) return@update current
+                current.copy(dialShortcuts = current.dialShortcuts + item)
+            }
+        }
+    }
+
+    fun removeDialShortcut(id: String) {
+        viewModelScope.launch {
+            preferences.update { current ->
+                if (current.dialShortcuts.size <= 1) return@update current
+                current.copy(dialShortcuts = current.dialShortcuts.filterNot { it.id == id })
+            }
+        }
+    }
+
+    fun moveDialShortcut(id: String, delta: Int) {
+        viewModelScope.launch {
+            preferences.update { current ->
+                val list = current.dialShortcuts.toMutableList()
+                val idx = list.indexOfFirst { it.id == id }
+                if (idx == -1) return@update current
+                val target = (idx + delta).coerceIn(0, list.lastIndex)
+                if (target == idx) return@update current
+                val item = list.removeAt(idx)
+                list.add(target, item)
+                current.copy(dialShortcuts = list)
+            }
+        }
+    }
+
+    fun resetDialShortcuts() {
+        viewModelScope.launch {
+            preferences.update { current ->
+                current.copy(dialShortcuts = LauncherSettings.defaultDialShortcuts())
             }
         }
     }
@@ -525,7 +577,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     companion object {
         const val GRID_COLS = 4
-        const val GRID_MAX_ROWS = 10
+        const val GRID_MAX_ROWS = 120
 
         fun overlaps(a: WidgetGridPlacement, b: WidgetGridPlacement): Boolean {
             val xOverlap = a.col < (b.col + b.colSpan) && (a.col + a.colSpan) > b.col
@@ -537,6 +589,103 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             candidate: WidgetGridPlacement,
             others: Collection<WidgetGridPlacement>
         ): Boolean = others.any { overlaps(candidate, it) }
+
+        fun buildActivePlacementMap(
+            settings: LauncherSettings,
+            excludeKey: String? = null
+        ): Map<String, WidgetGridPlacement> {
+            val map = LinkedHashMap<String, WidgetGridPlacement>()
+            settings.enabledBuiltInWidgets.forEachIndexed { idx, type ->
+                val key = "builtin_${type.name}"
+                if (key == excludeKey) return@forEachIndexed
+                val placement = settings.widgetPlacements[key] ?: WidgetGridPlacement(
+                    widgetKey = key,
+                    col = (idx % 2) * 2,
+                    row = (idx / 2) * 2,
+                    colSpan = if (type == BuiltInWidgetType.CLOCK_WIDGET || type == BuiltInWidgetType.MEDIA_PLAYER) 4 else 2,
+                    rowSpan = if (type == BuiltInWidgetType.MEDIA_PLAYER || type == BuiltInWidgetType.BATTERY_STATUS || type == BuiltInWidgetType.QUICK_FOCUS) 1 else 2
+                )
+                map[key] = placement
+            }
+            settings.hostedAppWidgetIds.forEachIndexed { idx, id ->
+                val key = "hosted_$id"
+                if (key == excludeKey) return@forEachIndexed
+                val placement = settings.widgetPlacements[key] ?: WidgetGridPlacement(
+                    widgetKey = key,
+                    col = (idx % 2) * 2,
+                    row = 6 + (idx / 2) * 2,
+                    colSpan = 4,
+                    rowSpan = 2
+                )
+                map[key] = placement
+            }
+            return map
+        }
+
+        /**
+         * Queue-style grid reflow:
+         * - Locks [moved] at its target grid rectangle.
+         * - If [moved] shifted downward onto another widget, tries sliding that displaced widget
+         *   cleanly ABOVE [moved] into the vacated queue slot first.
+         * - Otherwise pushes colliding widgets cleanly BELOW [moved] and cascades any secondary
+         *   collisions downward top-to-bottom so zero widgets ever overlap.
+         */
+        fun reflowGridQueue(
+            moved: WidgetGridPlacement,
+            oldPlacement: WidgetGridPlacement?,
+            others: Map<String, WidgetGridPlacement>
+        ): Map<String, WidgetGridPlacement> {
+            val placed = mutableListOf(moved)
+            val result = LinkedHashMap<String, WidgetGridPlacement>()
+            result[moved.widgetKey] = moved
+
+            val movedDown = oldPlacement != null && moved.row > oldPlacement.row
+            val sortedOthers = others.values.sortedWith(compareBy<WidgetGridPlacement> { it.row }.thenBy { it.col })
+
+            for (w in sortedOthers) {
+                var candidate = w
+                val hitsMoved = overlaps(candidate, moved)
+
+                if (hitsMoved && movedDown) {
+                    // Try sliding displaced widget ABOVE the moved widget (queue swap!)
+                    val aboveRow = moved.row - candidate.rowSpan
+                    if (aboveRow >= 0) {
+                        val upCandidate = candidate.copy(row = aboveRow)
+                        if (!overlapsAny(upCandidate, placed)) {
+                            placed.add(upCandidate)
+                            result[upCandidate.widgetKey] = upCandidate
+                            continue
+                        }
+                    }
+                    if (oldPlacement != null && oldPlacement.row + candidate.rowSpan <= moved.row) {
+                        val oldSpotCandidate = candidate.copy(row = oldPlacement.row)
+                        if (!overlapsAny(oldSpotCandidate, placed)) {
+                            placed.add(oldSpotCandidate)
+                            result[oldSpotCandidate.widgetKey] = oldSpotCandidate
+                            continue
+                        }
+                    }
+                }
+
+                // Cascade downward past every colliding widget until free
+                while (true) {
+                    val colliders = placed.filter { overlaps(candidate, it) }
+                    if (colliders.isEmpty()) break
+                    val nextRow = colliders.maxOf { it.row + it.rowSpan }
+                    if (nextRow + candidate.rowSpan > GRID_MAX_ROWS) {
+                        val open = findFirstOpenSlot(result, candidate.colSpan, candidate.rowSpan)
+                        candidate = candidate.copy(col = open.first, row = open.second)
+                        break
+                    }
+                    candidate = candidate.copy(row = nextRow)
+                }
+
+                placed.add(candidate)
+                result[candidate.widgetKey] = candidate
+            }
+
+            return result
+        }
 
         private fun findFirstOpenSlot(
             placements: Map<String, WidgetGridPlacement>,
@@ -551,31 +700,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     }
                 }
             }
-            return 0 to (GRID_MAX_ROWS - rowSpan).coerceAtLeast(0)
-        }
-
-        private fun findNearestOpenSlot(
-            placements: Map<String, WidgetGridPlacement>,
-            targetCol: Int,
-            targetRow: Int,
-            colSpan: Int,
-            rowSpan: Int
-        ): Pair<Int, Int> {
-            var best: Pair<Int, Int>? = null
-            var bestDist = Int.MAX_VALUE
-            for (r in 0..(GRID_MAX_ROWS - rowSpan)) {
-                for (c in 0..(GRID_COLS - colSpan)) {
-                    val probe = WidgetGridPlacement("probe", c, r, colSpan, rowSpan)
-                    if (!overlapsAny(probe, placements.values)) {
-                        val dist = (c - targetCol) * (c - targetCol) + (r - targetRow) * (r - targetRow)
-                        if (dist < bestDist) {
-                            bestDist = dist
-                            best = c to r
-                        }
-                    }
-                }
-            }
-            return best ?: (targetCol to targetRow)
+            val bottom = placements.values.maxOfOrNull { it.row + it.rowSpan } ?: 0
+            return 0 to bottom.coerceAtMost(GRID_MAX_ROWS - rowSpan)
         }
     }
 }

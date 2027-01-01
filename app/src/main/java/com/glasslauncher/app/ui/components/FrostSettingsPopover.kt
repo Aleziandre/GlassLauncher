@@ -19,6 +19,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.ArrowDownward
+import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.AccessibilityNew
 import androidx.compose.material.icons.outlined.Apps
 import androidx.compose.material.icons.outlined.BubbleChart
@@ -30,6 +33,7 @@ import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.FileUpload
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.SystemUpdate
@@ -63,6 +67,8 @@ import com.glasslauncher.app.BuildConfig
 import com.glasslauncher.app.data.AppAlignment
 import com.glasslauncher.app.data.AppSortOrder
 import com.glasslauncher.app.data.ClockStyle
+import com.glasslauncher.app.data.DialShortcutItem
+import com.glasslauncher.app.data.DialShortcutKind
 import com.glasslauncher.app.data.FontStyleOption
 import com.glasslauncher.app.data.HapticStrength
 import com.glasslauncher.app.data.IconSizeOption
@@ -78,13 +84,14 @@ import com.glasslauncher.app.data.UpdateChecker
 import com.glasslauncher.app.ui.theme.GlassSurface
 import com.glasslauncher.app.ui.theme.LocalGlassPalette
 import kotlinx.coroutines.launch
+import java.util.UUID
 import kotlin.math.roundToInt
 
 enum class SettingsCategory(val title: String, val icon: ImageVector) {
     APPEARANCE("Appearance", Icons.Outlined.Palette),
     CLOCK_FONTS("Clock & Fonts", Icons.Outlined.Schedule),
     GESTURES("One-Hand & Layout", Icons.Outlined.TouchApp),
-    BUBBLE("Floating Bubble", Icons.Outlined.BubbleChart),
+    BUBBLE("Floating Dial", Icons.Outlined.BubbleChart),
     ACCESSIBILITY("Accessibility", Icons.Outlined.AccessibilityNew),
     APPS("Apps & Folders", Icons.Outlined.Apps),
     PERMISSIONS("Permissions & System", Icons.Outlined.Security)
@@ -98,6 +105,7 @@ enum class SettingsCategory(val title: String, val icon: ImageVector) {
 @Composable
 fun FrostSettingsPopover(
     settings: LauncherSettings,
+    allApps: List<InstalledApp>,
     hiddenApps: List<InstalledApp>,
     hasNotificationAccess: Boolean,
     hasCalendarPermission: Boolean,
@@ -113,6 +121,10 @@ fun FrostSettingsPopover(
     onSyncWallpaperNow: (onDone: (Boolean) -> Unit) -> Unit,
     onToggleFloatingBubble: (Boolean) -> Unit,
     onUpdateFloatingBubbleOpacity: (Float) -> Unit,
+    onAddDialShortcut: (DialShortcutItem) -> Unit,
+    onRemoveDialShortcut: (String) -> Unit,
+    onMoveDialShortcut: (String, Int) -> Unit,
+    onResetDialShortcuts: () -> Unit,
     onUpdateSettings: ((LauncherSettings) -> LauncherSettings) -> Unit,
     onCreateFolder: (String) -> Unit,
     onDeleteFolder: (String) -> Unit,
@@ -129,6 +141,9 @@ fun FrostSettingsPopover(
     var activeCategory by remember(initialCategory) { mutableStateOf(initialCategory) }
     var newFolderName by remember { mutableStateOf("") }
     var syncStatus by remember { mutableStateOf<String?>(null) }
+    var showAddDialPicker by remember { mutableStateOf(false) }
+    var dialPickerTab by remember { mutableStateOf(DialShortcutKind.NAVIGATION) }
+    var dialAppQuery by remember { mutableStateOf("") }
 
     Box(
         modifier = Modifier
@@ -618,41 +633,312 @@ fun FrostSettingsPopover(
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Text(
-                                    text = "Hover Over Any App (YouTube, Chrome, Games)",
+                                    text = "Floating Control Dial (Theme-Matched)",
                                     style = MaterialTheme.typography.labelLarge,
                                     color = palette.primaryTextOnCard
                                 )
                                 Text(
-                                    text = "A draggable frosted bubble snaps to the screen edge. Tap it anytime for instant Volume, Brightness, Play/Pause/Skip, Flashlight, Auto-Rotate, and Home controls.",
+                                    text = "Tap the floating dial over any app for Volume, Brightness & Media. Press & hold to open the curved 90° Preset Dial — slide your finger out to activate, or release on center and tap any shortcut.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = palette.secondaryTextOnCard
                                 )
                             }
 
                             ToggleRow(
-                                label = "Enable Floating Control Bubble",
+                                label = "Enable Floating Control Dial",
                                 checked = settings.floatingBubbleEnabled,
                                 onCheckedChange = onToggleFloatingBubble
                             )
 
                             SliderRow(
-                                label = "Bubble Opacity",
+                                label = "Dial Opacity",
                                 valueText = "${(settings.floatingBubbleOpacity * 100).roundToInt()}%",
                                 value = settings.floatingBubbleOpacity,
                                 range = 0.35f..1.0f,
                                 onValueChange = onUpdateFloatingBubbleOpacity
                             )
 
+                            HorizontalDivider(color = palette.secondaryTextOnCard.copy(alpha = 0.16f))
+
+                            // Radial Preset Dial Shortcuts Manager
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                SectionLabel("Preset Dial Shortcuts (${settings.dialShortcuts.size}/6)")
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(palette.secondaryTextOnCard.copy(alpha = 0.14f))
+                                            .clickable(onClick = onResetDialShortcuts)
+                                            .padding(horizontal = 9.dp, vertical = 5.dp)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Refresh,
+                                                contentDescription = "Reset defaults",
+                                                tint = palette.secondaryTextOnCard,
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                            Text(
+                                                text = "Reset",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = palette.primaryTextOnCard
+                                            )
+                                        }
+                                    }
+                                    if (settings.dialShortcuts.size < 6) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(palette.accent)
+                                                .clickable { showAddDialPicker = !showAddDialPicker }
+                                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.Add,
+                                                    contentDescription = "Add dial shortcut",
+                                                    tint = palette.onAccent,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                                Text(
+                                                    text = if (showAddDialPicker) "Close" else "Add",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = palette.onAccent
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Active Dial Slots (North -> West order)
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                settings.dialShortcuts.forEachIndexed { idx, item ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(palette.secondaryTextOnCard.copy(alpha = 0.09f))
+                                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "${idx + 1}. ${item.label}",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = palette.primaryTextOnCard
+                                            )
+                                            Text(
+                                                text = item.kind.displayName,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = palette.secondaryTextOnCard
+                                            )
+                                        }
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            IconButton(
+                                                onClick = { onMoveDialShortcut(item.id, -1) },
+                                                enabled = idx > 0,
+                                                modifier = Modifier.size(30.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.ArrowUpward,
+                                                    contentDescription = "Move earlier on arc",
+                                                    tint = palette.primaryTextOnCard.copy(alpha = if (idx > 0) 0.9f else 0.25f),
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = { onMoveDialShortcut(item.id, +1) },
+                                                enabled = idx < settings.dialShortcuts.lastIndex,
+                                                modifier = Modifier.size(30.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.ArrowDownward,
+                                                    contentDescription = "Move later on arc",
+                                                    tint = palette.primaryTextOnCard.copy(alpha = if (idx < settings.dialShortcuts.lastIndex) 0.9f else 0.25f),
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = { onRemoveDialShortcut(item.id) },
+                                                enabled = settings.dialShortcuts.size > 1,
+                                                modifier = Modifier.size(30.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.DeleteOutline,
+                                                    contentDescription = "Remove shortcut",
+                                                    tint = palette.error.copy(alpha = if (settings.dialShortcuts.size > 1) 0.9f else 0.25f),
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Expandable 3-Tab Add Shortcut Picker (Navigation | Apps | Quick Tools)
+                            if (showAddDialPicker && settings.dialShortcuts.size < 6) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(palette.accent.copy(alpha = 0.08f))
+                                        .border(0.75.dp, palette.accent.copy(alpha = 0.24f), RoundedCornerShape(14.dp))
+                                        .padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        DialShortcutKind.entries.forEach { tab ->
+                                            ChoicePill(
+                                                label = tab.displayName,
+                                                selected = dialPickerTab == tab,
+                                                onClick = { dialPickerTab = tab },
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                    }
+
+                                    when (dialPickerTab) {
+                                        DialShortcutKind.NAVIGATION -> {
+                                            val navOptions = listOf(
+                                                "Home" to "HOME",
+                                                "Widgets" to "WIDGETS",
+                                                "Notes" to "NOTES",
+                                                "Search" to "SEARCH",
+                                                "Themes" to "THEMES",
+                                                "Settings" to "SETTINGS"
+                                            )
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                navOptions.forEach { (label, target) ->
+                                                    ChoicePill(
+                                                        label = "+ $label",
+                                                        selected = false,
+                                                        onClick = {
+                                                            onAddDialShortcut(
+                                                                DialShortcutItem(
+                                                                    id = UUID.randomUUID().toString(),
+                                                                    kind = DialShortcutKind.NAVIGATION,
+                                                                    label = label,
+                                                                    target = target
+                                                                )
+                                                            )
+                                                            showAddDialPicker = false
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        DialShortcutKind.ACTION -> {
+                                            val toolOptions = listOf(
+                                                "Camera" to "CAMERA",
+                                                "Music" to "PLAY_PAUSE",
+                                                "Controls" to "CONTROLS",
+                                                "Torch" to "TORCH",
+                                                "Alerts" to "NOTIFICATIONS",
+                                                "Mute" to "MUTE",
+                                                "Rotate" to "ROTATE"
+                                            )
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                toolOptions.forEach { (label, target) ->
+                                                    ChoicePill(
+                                                        label = "+ $label",
+                                                        selected = false,
+                                                        onClick = {
+                                                            onAddDialShortcut(
+                                                                DialShortcutItem(
+                                                                    id = UUID.randomUUID().toString(),
+                                                                    kind = DialShortcutKind.ACTION,
+                                                                    label = label,
+                                                                    target = target
+                                                                )
+                                                            )
+                                                            showAddDialPicker = false
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        DialShortcutKind.APP -> {
+                                            OutlinedTextField(
+                                                value = dialAppQuery,
+                                                onValueChange = { dialAppQuery = it },
+                                                placeholder = { Text("Search installed apps...") },
+                                                singleLine = true,
+                                                shape = RoundedCornerShape(12.dp),
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                            val matching = remember(allApps, dialAppQuery) {
+                                                val q = dialAppQuery.trim().lowercase()
+                                                val base = if (q.isEmpty()) allApps else allApps.filter {
+                                                    it.label.lowercase().contains(q)
+                                                }
+                                                base.take(12)
+                                            }
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                                verticalArrangement = Arrangement.spacedBy(7.dp)
+                                            ) {
+                                                matching.forEach { app ->
+                                                    ChoicePill(
+                                                        label = "+ ${app.label}",
+                                                        selected = false,
+                                                        onClick = {
+                                                            onAddDialShortcut(
+                                                                DialShortcutItem(
+                                                                    id = UUID.randomUUID().toString(),
+                                                                    kind = DialShortcutKind.APP,
+                                                                    label = app.label,
+                                                                    target = app.packageName
+                                                                )
+                                                            )
+                                                            dialAppQuery = ""
+                                                            showAddDialPicker = false
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            HorizontalDivider(color = palette.secondaryTextOnCard.copy(alpha = 0.16f))
+
                             PermissionStatusRow(
                                 title = "Display Over Other Apps",
-                                subtitle = if (hasOverlayPermission) "Granted · Bubble can hover over YouTube & all apps" else "Required for the floating bubble",
+                                subtitle = if (hasOverlayPermission) "Granted · Dial can hover over YouTube & all apps" else "Required for the floating dial",
                                 granted = hasOverlayPermission,
                                 onClick = onOpenOverlaySettings
                             )
 
                             PermissionStatusRow(
                                 title = "Modify System Settings (Brightness & Rotate)",
-                                subtitle = if (hasWriteSettingsPermission) "Granted · Instant brightness & rotation lock" else "Tap to allow brightness control inside bubble",
+                                subtitle = if (hasWriteSettingsPermission) "Granted · Instant brightness & rotation lock" else "Tap to allow brightness control inside dial",
                                 granted = hasWriteSettingsPermission,
                                 onClick = onOpenWriteSettings
                             )

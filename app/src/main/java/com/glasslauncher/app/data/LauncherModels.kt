@@ -180,6 +180,21 @@ enum class BuiltInWidgetType(val displayName: String) {
 }
 
 @Serializable
+enum class DialShortcutKind(val displayName: String) {
+    NAVIGATION("Navigation"),
+    APP("App"),
+    ACTION("Quick Tool")
+}
+
+@Serializable
+data class DialShortcutItem(
+    val id: String,
+    val kind: DialShortcutKind,
+    val label: String,
+    val target: String
+)
+
+@Serializable
 data class WidgetGridPlacement(
     val widgetKey: String,
     val col: Int = 0,
@@ -215,9 +230,10 @@ data class LauncherSettings(
     val iconSize: IconSizeOption = IconSizeOption.MEDIUM,
     val appAlignment: AppAlignment = AppAlignment.LEFT,
     val sortOrder: AppSortOrder = AppSortOrder.ALPHABETICAL_ASC,
-    // Floating Overlay Tool Bubble
+    // Floating Overlay Tool Bubble & Radial Preset Dial
     val floatingBubbleEnabled: Boolean = false,
     val floatingBubbleOpacity: Float = 0.82f,
+    val dialShortcuts: List<DialShortcutItem> = defaultDialShortcuts(),
     // One-Handed Ergonomics & Accessibility
     val leftHandedMode: Boolean = false,
     val alphabetRailHeightFraction: Float = 0.50f,
@@ -251,6 +267,14 @@ data class LauncherSettings(
     val notes: List<NoteItem> = defaultNotes()
 ) {
     companion object {
+        fun defaultDialShortcuts(): List<DialShortcutItem> = listOf(
+            DialShortcutItem("dial_home", DialShortcutKind.NAVIGATION, "Home", "HOME"),
+            DialShortcutItem("dial_widgets", DialShortcutKind.NAVIGATION, "Widgets", "WIDGETS"),
+            DialShortcutItem("dial_notes", DialShortcutKind.NAVIGATION, "Notes", "NOTES"),
+            DialShortcutItem("dial_camera", DialShortcutKind.ACTION, "Camera", "CAMERA"),
+            DialShortcutItem("dial_music", DialShortcutKind.ACTION, "Music", "PLAY_PAUSE")
+        )
+
         fun defaultWidgetPlacements(): Map<String, WidgetGridPlacement> = mapOf(
             "builtin_${BuiltInWidgetType.VOLUME_KNOB.name}" to WidgetGridPlacement(
                 widgetKey = "builtin_${BuiltInWidgetType.VOLUME_KNOB.name}",

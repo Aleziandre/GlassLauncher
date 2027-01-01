@@ -10,6 +10,12 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
 import android.util.SizeF
+import android.view.MotionEvent
+import android.widget.FrameLayout
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -17,6 +23,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -50,18 +57,24 @@ import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DragIndicator
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.OpenInFull
 import androidx.compose.material.icons.outlined.SelfImprovement
+import androidx.compose.material.icons.outlined.VerticalAlignBottom
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -93,16 +106,20 @@ import com.glasslauncher.app.ui.components.triggerLauncherHaptic
 import com.glasslauncher.app.ui.theme.GlassSurface
 import com.glasslauncher.app.ui.theme.LocalGlassPalette
 import com.glasslauncher.app.viewmodel.LauncherViewModel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 private const val GRID_COLUMNS = LauncherViewModel.GRID_COLS
 private const val GRID_ROWS = LauncherViewModel.GRID_MAX_ROWS
 
 /**
- * 4-Column Movable & Side-by-Side Resizable Grid Widget Canvas:
- * - Supports Drag-and-Drop + Corner Resizing AND Accessible Tap-to-Move / Resize Toolbar!
- * - Includes live cardless Now Playing Media widget, Rotary Volume Knob, Brightness,
- *   Custom Clock, Battery, Focus Counter, and real Android AppWidgets.
+ * Infinite-feeling 4-Column Movable & Resizable Queue Grid Widget Canvas:
+ * - Smooth vertical scrolling even in Edit mode (normal swipes scroll freely; drag via top-left handle
+ *   or hold-and-drag on any widget, with auto-scrolling near viewport edges!).
+ * - Queue-like live reflow: moving a widget above or below another cleanly shifts displaced widgets
+ *   with smooth spring animations and zero overlaps.
+ * - Virtually infinite vertical growth (120 rows) + "+ Top Space" to insert room above all widgets.
  */
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
@@ -116,6 +133,7 @@ fun WidgetsPanel(
     onPickSystemWidget: () -> Unit,
     onRemoveSystemWidget: (Int) -> Unit,
     onMoveOrResizeWidget: (widgetKey: String, col: Int, row: Int, colSpan: Int, rowSpan: Int) -> Unit,
+    onInsertTopSpace: () -> Unit,
     onMediaPrev: () -> Unit,
     onMediaTogglePlayPause: () -> Unit,
     onMediaNext: () -> Unit,
@@ -128,44 +146,65 @@ fun WidgetsPanel(
     val density = LocalDensity.current
     val context = LocalContext.current
     val view = LocalView.current
+    val scope = rememberCoroutineScope()
+    val scrollState = rememberScrollState()
 
     var isEditing by remember { mutableStateOf(false) }
+    var showQuickToggles by remember { mutableStateOf(false) }
     var selectedWidgetKey by remember { mutableStateOf<String?>(null) }
+    var draggingWidgetKey by remember { mutableStateOf<String?>(null) }
     var ghostPlacement by remember { mutableStateOf<WidgetGridPlacement?>(null) }
+    var activeDragOffsetX by remember { mutableFloatStateOf(0f) }
+    var activeDragOffsetY by remember { mutableFloatStateOf(0f) }
+    var autoScrollVelocityPx by remember { mutableFloatStateOf(0f) }
 
-    val activeEntries: List<Pair<String, WidgetGridPlacement>> = remember(
+    val basePlacementMap: Map<String, WidgetGridPlacement> = remember(
         settings.enabledBuiltInWidgets,
         settings.hostedAppWidgetIds,
         settings.widgetPlacements
     ) {
-        val result = mutableListOf<Pair<String, WidgetGridPlacement>>()
-        settings.enabledBuiltInWidgets.forEachIndexed { idx, type ->
-            val key = "builtin_${type.name}"
-            val placement = settings.widgetPlacements[key] ?: WidgetGridPlacement(
-                widgetKey = key,
-                col = (idx % 2) * 2,
-                row = (idx / 2) * 2,
-                colSpan = if (type == BuiltInWidgetType.CLOCK_WIDGET || type == BuiltInWidgetType.MEDIA_PLAYER) 4 else 2,
-                rowSpan = if (type == BuiltInWidgetType.MEDIA_PLAYER) 1 else 2
-            )
-            result.add(key to placement)
-        }
-        settings.hostedAppWidgetIds.forEachIndexed { idx, id ->
-            val key = "hosted_$id"
-            val placement = settings.widgetPlacements[key] ?: WidgetGridPlacement(
-                widgetKey = key,
-                col = (idx % 2) * 2,
-                row = 4 + (idx / 2) * 2,
-                colSpan = 2,
-                rowSpan = 2
-            )
-            result.add(key to placement)
-        }
-        result
+        LauncherViewModel.buildActivePlacementMap(settings)
     }
 
-    val selectedEntry = remember(selectedWidgetKey, activeEntries) {
-        activeEntries.firstOrNull { it.first == selectedWidgetKey }
+    // Live queue reflow preview while dragging/resizing so displaced widgets glide cleanly out of the way!
+    val displayPlacementMap: Map<String, WidgetGridPlacement> = remember(
+        basePlacementMap,
+        draggingWidgetKey,
+        ghostPlacement
+    ) {
+        val activeDragKey = draggingWidgetKey
+        val ghost = ghostPlacement
+        if (activeDragKey != null && ghost != null) {
+            val oldP = basePlacementMap[activeDragKey]
+            val others = basePlacementMap.filterKeys { it != activeDragKey }
+            LauncherViewModel.reflowGridQueue(ghost, oldP, others)
+        } else {
+            basePlacementMap
+        }
+    }
+
+    val activeEntries: List<Pair<String, WidgetGridPlacement>> = remember(displayPlacementMap) {
+        displayPlacementMap.entries.map { it.key to it.value }
+    }
+
+    val selectedEntry = remember(selectedWidgetKey, basePlacementMap) {
+        selectedWidgetKey?.let { k -> basePlacementMap[k]?.let { k to it } }
+    }
+
+    // Smooth edge auto-scroll while carrying a widget near the top or bottom of the viewport
+    LaunchedEffect(draggingWidgetKey, autoScrollVelocityPx) {
+        val vel = autoScrollVelocityPx
+        if (draggingWidgetKey != null && vel != 0f) {
+            while (draggingWidgetKey != null && autoScrollVelocityPx != 0f) {
+                val prev = scrollState.value
+                val target = (prev + autoScrollVelocityPx.roundToInt()).coerceIn(0, scrollState.maxValue)
+                if (target != prev) {
+                    scrollState.scrollTo(target)
+                    activeDragOffsetY += (target - prev)
+                }
+                delay(16L)
+            }
+        }
     }
 
     Column(
@@ -184,11 +223,15 @@ fun WidgetsPanel(
                 onLongClick = {
                     triggerLauncherHaptic(context, view, settings.hapticStrength, isHeavy = true)
                     isEditing = !isEditing
-                    if (!isEditing) selectedWidgetKey = null
+                    if (!isEditing) {
+                        selectedWidgetKey = null
+                        draggingWidgetKey = null
+                        ghostPlacement = null
+                    }
                 }
             )
             .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         // Minimal Header
         Row(
@@ -241,7 +284,11 @@ fun WidgetsPanel(
                         .border(0.75.dp, ink.copy(alpha = 0.28f), CircleShape)
                         .clickable {
                             isEditing = !isEditing
-                            if (!isEditing) selectedWidgetKey = null
+                            if (!isEditing) {
+                                selectedWidgetKey = null
+                                draggingWidgetKey = null
+                                ghostPlacement = null
+                            }
                         }
                         .padding(horizontal = 12.dp, vertical = 7.dp)
                 ) {
@@ -291,33 +338,43 @@ fun WidgetsPanel(
             }
         }
 
-        // Widget Picker & Accessible Tap-to-Move/Resize Controls in Edit Grid Mode
+        // Compact Edit Mode Toolbar (keeps maximum vertical room for effortless scrolling!)
         if (isEditing) {
             GlassSurface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(18.dp),
                 baseTint = palette.dialogBaseTint,
                 opacity = 0.94f,
-                cornerRadiusHint = 20.dp
+                cornerRadiusHint = 18.dp
             ) {
                 Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (selectedEntry != null) {
                         val (selKey, selPlacement) = selectedEntry
-                        Text(
-                            text = "Selected Widget · Col ${selPlacement.col + 1}, Row ${selPlacement.row + 1} (${selPlacement.colSpan}×${selPlacement.rowSpan})",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.primaryTextOnCard
-                        )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            // Accessible D-Pad Move Buttons
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "Col ${selPlacement.col + 1}, Row ${selPlacement.row + 1} (${selPlacement.colSpan}×${selPlacement.rowSpan})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.primaryTextOnCard
+                            )
+                            Text(
+                                text = "Drag handle or hold widget to move",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.secondaryTextOnCard
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                                 AccessibleGridButton(Icons.AutoMirrored.Outlined.ArrowBack, "Move left") {
                                     triggerLauncherHaptic(context, view, settings.hapticStrength)
                                     onMoveOrResizeWidget(selKey, selPlacement.col - 1, selPlacement.row, selPlacement.colSpan, selPlacement.rowSpan)
@@ -336,8 +393,7 @@ fun WidgetsPanel(
                                 }
                             }
 
-                            // Accessible Width / Height Resize Buttons
-                            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                 AccessibleTextGridButton("W−") {
                                     triggerLauncherHaptic(context, view, settings.hapticStrength)
                                     onMoveOrResizeWidget(selKey, selPlacement.col, selPlacement.row, selPlacement.colSpan - 1, selPlacement.rowSpan)
@@ -358,69 +414,135 @@ fun WidgetsPanel(
                         }
                     } else {
                         Text(
-                            text = "Tap any widget for Move/Resize buttons, or drag directly on the 4-col grid",
+                            text = "Scroll freely anywhere · Drag handle (⋮⋮) or hold a widget to queue-reorder",
                             style = MaterialTheme.typography.labelSmall,
                             color = palette.secondaryTextOnCard
                         )
                     }
 
-                    FlowRow(
+                    // Slim Action Row: Search & Add | + Top Space | Built-Ins Toggle
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        BuiltInWidgetType.entries.forEach { widgetType ->
-                            val enabled = widgetType in settings.enabledBuiltInWidgets
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(
-                                        if (enabled) palette.accent
-                                        else palette.secondaryTextOnCard.copy(alpha = 0.15f)
-                                    )
-                                    .clickable { onToggleBuiltInWidget(widgetType) }
-                                    .padding(horizontal = 11.dp, vertical = 8.dp)
-                            ) {
-                                Text(
-                                    text = widgetType.displayName,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (enabled) palette.onAccent else palette.primaryTextOnCard
-                                )
-                            }
+                        Row(
+                            modifier = Modifier
+                                .weight(1.3f)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(palette.accent.copy(alpha = 0.16f))
+                                .clickable(onClick = onPickSystemWidget)
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Add,
+                                contentDescription = null,
+                                tint = palette.accent,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Add Widget",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.primaryTextOnCard
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .weight(1.1f)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(palette.secondaryTextOnCard.copy(alpha = 0.14f))
+                                .clickable {
+                                    triggerLauncherHaptic(context, view, settings.hapticStrength)
+                                    onInsertTopSpace()
+                                    scope.launch { scrollState.animateScrollTo(0) }
+                                }
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.VerticalAlignBottom,
+                                contentDescription = "Insert space at top",
+                                tint = palette.primaryTextOnCard,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "+ Top Space",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.primaryTextOnCard
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(palette.secondaryTextOnCard.copy(alpha = 0.14f))
+                                .clickable { showQuickToggles = !showQuickToggles }
+                                .padding(horizontal = 9.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Built-in",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.primaryTextOnCard
+                            )
+                            Icon(
+                                imageVector = if (showQuickToggles) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                contentDescription = "Toggle built-in chips",
+                                tint = palette.secondaryTextOnCard,
+                                modifier = Modifier.size(15.dp)
+                            )
                         }
                     }
 
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(palette.accent.copy(alpha = 0.14f))
-                            .clickable(onClick = onPickSystemWidget)
-                            .padding(vertical = 10.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Add,
-                            contentDescription = null,
-                            tint = palette.accent,
-                            modifier = Modifier.size(17.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "Search & Add Widget",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = palette.primaryTextOnCard
-                        )
+                    AnimatedVisibility(visible = showQuickToggles) {
+                        FlowRow(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            verticalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            BuiltInWidgetType.entries.forEach { widgetType ->
+                                val enabled = widgetType in settings.enabledBuiltInWidgets
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(11.dp))
+                                        .background(
+                                            if (enabled) palette.accent
+                                            else palette.secondaryTextOnCard.copy(alpha = 0.15f)
+                                        )
+                                        .clickable { onToggleBuiltInWidget(widgetType) }
+                                        .padding(horizontal = 10.dp, vertical = 7.dp)
+                                ) {
+                                    Text(
+                                        text = widgetType.displayName,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (enabled) palette.onAccent else palette.primaryTextOnCard
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
 
-        // Scrollable 4-Column Interactive Grid Canvas
-        val visibleRows = remember(activeEntries, isEditing) {
-            val maxUsedRow = activeEntries.maxOfOrNull { it.second.row + it.second.rowSpan } ?: 5
-            if (isEditing) (maxUsedRow + 3).coerceIn(7, GRID_ROWS) else (maxUsedRow + 1).coerceIn(6, GRID_ROWS)
+        // Infinite-feeling Scrollable 4-Column Interactive Grid Canvas
+        val visibleRows = remember(activeEntries, ghostPlacement, isEditing) {
+            val maxEntryRow = activeEntries.maxOfOrNull { it.second.row + it.second.rowSpan } ?: 6
+            val maxGhostRow = ghostPlacement?.let { it.row + it.rowSpan } ?: 0
+            val maxUsedRow = maxOf(maxEntryRow, maxGhostRow)
+            if (isEditing) {
+                (maxUsedRow + 6).coerceIn(12, GRID_ROWS)
+            } else {
+                (maxUsedRow + 2).coerceIn(7, GRID_ROWS)
+            }
         }
         val rowHeightDp = 84.dp
         val cellGapDp = 10.dp
@@ -429,13 +551,24 @@ fun WidgetsPanel(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .verticalScroll(rememberScrollState(), enabled = !isEditing || ghostPlacement == null)
+                .verticalScroll(scrollState, enabled = draggingWidgetKey == null)
         ) {
             val totalWidthDp = maxWidth
+            val viewportHeightPx = with(density) { maxHeight.toPx() }
             val colWidthDp = (totalWidthDp - cellGapDp * (GRID_COLUMNS - 1)) / GRID_COLUMNS
             val colPitchPx = with(density) { (colWidthDp + cellGapDp).toPx() }.coerceAtLeast(1f)
             val rowPitchPx = with(density) { (rowHeightDp + cellGapDp).toPx() }.coerceAtLeast(1f)
-            val canvasHeightDp = rowHeightDp * visibleRows + cellGapDp * (visibleRows - 1)
+            val canvasHeightDp = rowHeightDp * visibleRows + cellGapDp * (visibleRows - 1) + 48.dp
+
+            fun updateAutoScrollForWidgetY(widgetCenterCanvasY: Float) {
+                val edgeZone = with(density) { 72.dp.toPx() }
+                val relativeY = widgetCenterCanvasY - scrollState.value
+                autoScrollVelocityPx = when {
+                    relativeY < edgeZone -> -with(density) { 10.dp.toPx() }
+                    relativeY > viewportHeightPx - edgeZone -> with(density) { 10.dp.toPx() }
+                    else -> 0f
+                }
+            }
 
             Box(
                 modifier = Modifier
@@ -452,7 +585,11 @@ fun WidgetsPanel(
                         onLongClick = {
                             triggerLauncherHaptic(context, view, settings.hapticStrength, isHeavy = true)
                             isEditing = !isEditing
-                            if (!isEditing) selectedWidgetKey = null
+                            if (!isEditing) {
+                                selectedWidgetKey = null
+                                draggingWidgetKey = null
+                                ghostPlacement = null
+                            }
                         }
                     )
             ) {
@@ -467,8 +604,10 @@ fun WidgetsPanel(
                             for (c in 0 until GRID_COLUMNS) {
                                 val x = c * (wCell + gapPx)
                                 val y = r * (hCell + gapPx)
+                                // Soft fade on the lowest empty rows to convey infinite expansion
+                                val alphaFactor = if (r >= visibleRows - 2) 0.09f else 0.16f
                                 drawRoundRect(
-                                    color = ink.copy(alpha = 0.16f),
+                                    color = ink.copy(alpha = alphaFactor),
                                     topLeft = Offset(x, y),
                                     size = Size(wCell, hCell),
                                     cornerRadius = CornerRadius(14.dp.toPx(), 14.dp.toPx()),
@@ -491,239 +630,308 @@ fun WidgetsPanel(
                             .width(gw)
                             .height(gh)
                             .clip(RoundedCornerShape(18.dp))
-                            .background(palette.accent.copy(alpha = 0.18f))
-                            .border(1.5.dp, palette.accent.copy(alpha = 0.85f), RoundedCornerShape(18.dp))
+                            .background(palette.accent.copy(alpha = 0.20f))
+                            .border(1.5.dp, palette.accent.copy(alpha = 0.88f), RoundedCornerShape(18.dp))
                     )
                 }
 
                 activeEntries.forEach { (widgetKey, placement) ->
-                    var dragOffsetX by remember(widgetKey, placement) { mutableFloatStateOf(0f) }
-                    var dragOffsetY by remember(widgetKey, placement) { mutableFloatStateOf(0f) }
-                    var resizeDeltaX by remember(widgetKey, placement) { mutableFloatStateOf(0f) }
-                    var resizeDeltaY by remember(widgetKey, placement) { mutableFloatStateOf(0f) }
-                    var isDraggingThis by remember(widgetKey) { mutableStateOf(false) }
+                    key(widgetKey) {
+                        val originalPlacement = basePlacementMap[widgetKey] ?: placement
+                        var resizeDeltaX by remember(widgetKey, originalPlacement) { mutableFloatStateOf(0f) }
+                        var resizeDeltaY by remember(widgetKey, originalPlacement) { mutableFloatStateOf(0f) }
+                        var isResizingThis by remember(widgetKey) { mutableStateOf(false) }
 
-                    val isSelected = isEditing && selectedWidgetKey == widgetKey
-                    val baseX = (colWidthDp + cellGapDp) * placement.col
-                    val baseY = (rowHeightDp + cellGapDp) * placement.row
-                    val baseW = colWidthDp * placement.colSpan + cellGapDp * (placement.colSpan - 1)
-                    val baseH = rowHeightDp * placement.rowSpan + cellGapDp * (placement.rowSpan - 1)
+                        val isDraggingThis = draggingWidgetKey == widgetKey
+                        val isSelected = isEditing && selectedWidgetKey == widgetKey
 
-                    val liveW = (baseW + with(density) { resizeDeltaX.toDp() }).coerceAtLeast(colWidthDp)
-                    val liveH = (baseH + with(density) { resizeDeltaY.toDp() }).coerceAtLeast(rowHeightDp)
+                        val targetBaseX = (colWidthDp + cellGapDp) * placement.col
+                        val targetBaseY = (rowHeightDp + cellGapDp) * placement.row
+                        val animatedBaseX by animateDpAsState(
+                            targetValue = if (isDraggingThis) (colWidthDp + cellGapDp) * originalPlacement.col else targetBaseX,
+                            animationSpec = spring(
+                                dampingRatio = 0.84f,
+                                stiffness = Spring.StiffnessMediumLow
+                            ),
+                            label = "widgetX_$widgetKey"
+                        )
+                        val animatedBaseY by animateDpAsState(
+                            targetValue = if (isDraggingThis) (rowHeightDp + cellGapDp) * originalPlacement.row else targetBaseY,
+                            animationSpec = spring(
+                                dampingRatio = 0.84f,
+                                stiffness = Spring.StiffnessMediumLow
+                            ),
+                            label = "widgetY_$widgetKey"
+                        )
 
-                    Box(
-                        modifier = Modifier
-                            .zIndex(if (isDraggingThis) 10f else if (isSelected) 5f else 1f)
-                            .offset {
-                                IntOffset(
-                                    x = (with(density) { baseX.toPx() } + dragOffsetX).roundToInt(),
-                                    y = (with(density) { baseY.toPx() } + dragOffsetY).roundToInt()
-                                )
+                        val baseW = colWidthDp * originalPlacement.colSpan + cellGapDp * (originalPlacement.colSpan - 1)
+                        val baseH = rowHeightDp * originalPlacement.rowSpan + cellGapDp * (originalPlacement.rowSpan - 1)
+
+                        val liveW = (baseW + with(density) { resizeDeltaX.toDp() }).coerceAtLeast(colWidthDp)
+                        val liveH = (baseH + with(density) { resizeDeltaY.toDp() }).coerceAtLeast(rowHeightDp)
+
+                        val effectiveDragX = if (isDraggingThis && !isResizingThis) activeDragOffsetX else 0f
+                        val effectiveDragY = if (isDraggingThis && !isResizingThis) activeDragOffsetY else 0f
+
+                        fun beginMoveDrag() {
+                            selectedWidgetKey = widgetKey
+                            draggingWidgetKey = widgetKey
+                            activeDragOffsetX = 0f
+                            activeDragOffsetY = 0f
+                            autoScrollVelocityPx = 0f
+                            triggerLauncherHaptic(context, view, settings.hapticStrength, isHeavy = true)
+                            ghostPlacement = originalPlacement
+                        }
+
+                        fun updateMoveDrag(dx: Float, dy: Float) {
+                            activeDragOffsetX += dx
+                            activeDragOffsetY += dy
+                            val dCol = (activeDragOffsetX / colPitchPx).roundToInt()
+                            val dRow = (activeDragOffsetY / rowPitchPx).roundToInt()
+                            val nextCol = (originalPlacement.col + dCol).coerceIn(0, GRID_COLUMNS - originalPlacement.colSpan)
+                            val nextRow = (originalPlacement.row + dRow).coerceIn(0, GRID_ROWS - originalPlacement.rowSpan)
+                            val prevGhost = ghostPlacement
+                            if (prevGhost == null || prevGhost.col != nextCol || prevGhost.row != nextRow) {
+                                triggerLauncherHaptic(context, view, settings.hapticStrength, isHeavy = false)
+                                ghostPlacement = originalPlacement.copy(col = nextCol, row = nextRow)
                             }
-                            .width(liveW)
-                            .height(liveH)
-                            .then(
-                                if (isEditing) {
-                                    Modifier
-                                        .clip(RoundedCornerShape(18.dp))
-                                        .border(
-                                            width = if (isSelected || isDraggingThis) 2.dp else 1.dp,
-                                            color = if (isSelected || isDraggingThis) palette.accent else ink.copy(alpha = 0.42f),
-                                            shape = RoundedCornerShape(18.dp)
+                            val centerY = with(density) {
+                                ((rowHeightDp + cellGapDp) * originalPlacement.row + baseH / 2).toPx()
+                            } + activeDragOffsetY
+                            updateAutoScrollForWidgetY(centerY)
+                        }
+
+                        fun finishMoveDrag(commit: Boolean) {
+                            autoScrollVelocityPx = 0f
+                            val dCol = (activeDragOffsetX / colPitchPx).roundToInt()
+                            val dRow = (activeDragOffsetY / rowPitchPx).roundToInt()
+                            val newCol = (originalPlacement.col + dCol).coerceIn(0, GRID_COLUMNS - originalPlacement.colSpan)
+                            val newRow = (originalPlacement.row + dRow).coerceIn(0, GRID_ROWS - originalPlacement.rowSpan)
+                            activeDragOffsetX = 0f
+                            activeDragOffsetY = 0f
+                            draggingWidgetKey = null
+                            ghostPlacement = null
+                            if (commit) {
+                                onMoveOrResizeWidget(widgetKey, newCol, newRow, originalPlacement.colSpan, originalPlacement.rowSpan)
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .zIndex(if (isDraggingThis || isResizingThis) 10f else if (isSelected) 5f else 1f)
+                                .offset {
+                                    IntOffset(
+                                        x = (with(density) { animatedBaseX.toPx() } + effectiveDragX).roundToInt(),
+                                        y = (with(density) { animatedBaseY.toPx() } + effectiveDragY).roundToInt()
+                                    )
+                                }
+                                .width(liveW)
+                                .height(liveH)
+                                .then(
+                                    if (isEditing) {
+                                        Modifier
+                                            .clip(RoundedCornerShape(18.dp))
+                                            .border(
+                                                width = if (isSelected || isDraggingThis) 2.dp else 1.dp,
+                                                color = if (isSelected || isDraggingThis) palette.accent else ink.copy(alpha = 0.42f),
+                                                shape = RoundedCornerShape(18.dp)
+                                            )
+                                            .background(ink.copy(alpha = if (isSelected || isDraggingThis) 0.14f else 0.06f))
+                                            .clickable { selectedWidgetKey = widgetKey }
+                                            // Hold-and-drag on the widget body so normal swipes scroll the canvas effortlessly!
+                                            .pointerInput(widgetKey, originalPlacement, colPitchPx, rowPitchPx) {
+                                                detectDragGesturesAfterLongPress(
+                                                    onDragStart = { beginMoveDrag() },
+                                                    onDragEnd = { finishMoveDrag(commit = true) },
+                                                    onDragCancel = { finishMoveDrag(commit = false) }
+                                                ) { change, dragAmount ->
+                                                    change.consume()
+                                                    updateMoveDrag(dragAmount.x, dragAmount.y)
+                                                }
+                                            }
+                                    } else {
+                                        Modifier.combinedClickable(
+                                            onClick = {},
+                                            onLongClick = {
+                                                triggerLauncherHaptic(context, view, settings.hapticStrength, isHeavy = true)
+                                                isEditing = true
+                                                selectedWidgetKey = widgetKey
+                                            }
                                         )
-                                        .background(ink.copy(alpha = if (isSelected || isDraggingThis) 0.14f else 0.06f))
-                                        .clickable { selectedWidgetKey = widgetKey }
-                                        .pointerInput(widgetKey, placement, colPitchPx, rowPitchPx) {
+                                    }
+                                )
+                        ) {
+                            when {
+                                widgetKey.startsWith("builtin_") -> {
+                                    val enumName = widgetKey.removePrefix("builtin_")
+                                    val builtIn = runCatching { BuiltInWidgetType.valueOf(enumName) }.getOrNull()
+                                    when (builtIn) {
+                                        BuiltInWidgetType.VOLUME_KNOB -> VolumeKnobWidget(interactive = !isEditing)
+                                        BuiltInWidgetType.BRIGHTNESS_BAR -> BrightnessWidget(interactive = !isEditing)
+                                        BuiltInWidgetType.MEDIA_PLAYER -> MediaControlWidget(
+                                            media = mediaPlayback,
+                                            hasNotificationAccess = hasNotificationAccess,
+                                            interactive = !isEditing,
+                                            onPrevious = onMediaPrev,
+                                            onTogglePlayPause = onMediaTogglePlayPause,
+                                            onNext = onMediaNext,
+                                            onRequestAccess = onOpenNotificationAccess,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                        BuiltInWidgetType.CLOCK_WIDGET -> {
+                                            Box(
+                                                modifier = Modifier.fillMaxSize(),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                val autoScale = minOf(
+                                                    liveW.value / 320f,
+                                                    liveH.value / 172f
+                                                ).coerceIn(0.42f, 1.15f)
+                                                CustomLauncherClock(
+                                                    clockStyle = settings.clockStyle,
+                                                    clockScale = settings.clockScale * autoScale,
+                                                    alignment = AppAlignment.CENTER,
+                                                    showBattery = settings.showBatteryInClock,
+                                                    fontStyle = settings.fontStyle,
+                                                    textColor = ink
+                                                )
+                                            }
+                                        }
+                                        BuiltInWidgetType.BATTERY_STATUS -> CardlessBatteryGridWidget()
+                                        BuiltInWidgetType.QUICK_FOCUS -> CardlessFocusGridWidget(interactive = !isEditing)
+                                        null -> Unit
+                                    }
+                                }
+
+                                widgetKey.startsWith("hosted_") -> {
+                                    val id = widgetKey.removePrefix("hosted_").toIntOrNull()
+                                    if (id != null) {
+                                        CardlessHostedAndroidWidget(
+                                            widgetId = id,
+                                            widthDp = liveW.value,
+                                            heightDp = liveH.value,
+                                            interactive = !isEditing,
+                                            appWidgetHost = appWidgetHost,
+                                            appWidgetManager = appWidgetManager
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (isEditing) {
+                                // Instant-drag handle pill in top-left corner (zero wait!)
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopStart)
+                                        .padding(4.dp)
+                                        .size(30.dp)
+                                        .clip(CircleShape)
+                                        .background(palette.dialogBaseTint.copy(alpha = 0.86f))
+                                        .border(0.75.dp, ink.copy(alpha = 0.30f), CircleShape)
+                                        .pointerInput(widgetKey, originalPlacement, colPitchPx, rowPitchPx) {
+                                            detectDragGestures(
+                                                onDragStart = { beginMoveDrag() },
+                                                onDragEnd = { finishMoveDrag(commit = true) },
+                                                onDragCancel = { finishMoveDrag(commit = false) }
+                                            ) { change, dragAmount ->
+                                                change.consume()
+                                                updateMoveDrag(dragAmount.x, dragAmount.y)
+                                            }
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.DragIndicator,
+                                        contentDescription = "Drag to move",
+                                        tint = ink.copy(alpha = 0.90f),
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
+
+                                IconButton(
+                                    onClick = {
+                                        if (selectedWidgetKey == widgetKey) selectedWidgetKey = null
+                                        if (widgetKey.startsWith("builtin_")) {
+                                            runCatching {
+                                                BuiltInWidgetType.valueOf(widgetKey.removePrefix("builtin_"))
+                                            }.getOrNull()?.let(onToggleBuiltInWidget)
+                                        } else {
+                                            widgetKey.removePrefix("hosted_").toIntOrNull()?.let(onRemoveSystemWidget)
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(4.dp)
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .background(palette.dialogBaseTint.copy(alpha = 0.92f))
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Close,
+                                        contentDescription = "Remove widget",
+                                        tint = palette.error,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(4.dp)
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .background(palette.accent)
+                                        .pointerInput(widgetKey, originalPlacement, colPitchPx, rowPitchPx) {
                                             detectDragGestures(
                                                 onDragStart = {
                                                     selectedWidgetKey = widgetKey
-                                                    isDraggingThis = true
-                                                    triggerLauncherHaptic(context, view, settings.hapticStrength, isHeavy = true)
-                                                    ghostPlacement = placement
+                                                    draggingWidgetKey = widgetKey
+                                                    isResizingThis = true
+                                                    triggerLauncherHaptic(context, view, settings.hapticStrength)
+                                                    ghostPlacement = originalPlacement
                                                 },
                                                 onDragEnd = {
-                                                    val dCol = (dragOffsetX / colPitchPx).roundToInt()
-                                                    val dRow = (dragOffsetY / rowPitchPx).roundToInt()
-                                                    val newCol = (placement.col + dCol).coerceIn(0, GRID_COLUMNS - placement.colSpan)
-                                                    val newRow = (placement.row + dRow).coerceIn(0, GRID_ROWS - placement.rowSpan)
-                                                    dragOffsetX = 0f
-                                                    dragOffsetY = 0f
-                                                    isDraggingThis = false
+                                                    val dCols = (resizeDeltaX / colPitchPx).roundToInt()
+                                                    val dRows = (resizeDeltaY / rowPitchPx).roundToInt()
+                                                    val newColSpan = (originalPlacement.colSpan + dCols).coerceIn(1, GRID_COLUMNS - originalPlacement.col)
+                                                    val newRowSpan = (originalPlacement.rowSpan + dRows).coerceIn(1, 6)
+                                                    resizeDeltaX = 0f
+                                                    resizeDeltaY = 0f
+                                                    isResizingThis = false
+                                                    draggingWidgetKey = null
                                                     ghostPlacement = null
-                                                    onMoveOrResizeWidget(widgetKey, newCol, newRow, placement.colSpan, placement.rowSpan)
+                                                    onMoveOrResizeWidget(widgetKey, originalPlacement.col, originalPlacement.row, newColSpan, newRowSpan)
                                                 },
                                                 onDragCancel = {
-                                                    dragOffsetX = 0f
-                                                    dragOffsetY = 0f
-                                                    isDraggingThis = false
+                                                    resizeDeltaX = 0f
+                                                    resizeDeltaY = 0f
+                                                    isResizingThis = false
+                                                    draggingWidgetKey = null
                                                     ghostPlacement = null
                                                 }
                                             ) { change, dragAmount ->
                                                 change.consume()
-                                                dragOffsetX += dragAmount.x
-                                                dragOffsetY += dragAmount.y
-                                                val dCol = (dragOffsetX / colPitchPx).roundToInt()
-                                                val dRow = (dragOffsetY / rowPitchPx).roundToInt()
-                                                ghostPlacement = placement.copy(
-                                                    col = (placement.col + dCol).coerceIn(0, GRID_COLUMNS - placement.colSpan),
-                                                    row = (placement.row + dRow).coerceIn(0, GRID_ROWS - placement.rowSpan)
-                                                )
-                                            }
-                                        }
-                                } else {
-                                    Modifier.combinedClickable(
-                                        onClick = {},
-                                        onLongClick = {
-                                            triggerLauncherHaptic(context, view, settings.hapticStrength, isHeavy = true)
-                                            isEditing = true
-                                            selectedWidgetKey = widgetKey
-                                        }
-                                    )
-                                }
-                            )
-                    ) {
-                        when {
-                            widgetKey.startsWith("builtin_") -> {
-                                val enumName = widgetKey.removePrefix("builtin_")
-                                val builtIn = runCatching { BuiltInWidgetType.valueOf(enumName) }.getOrNull()
-                                when (builtIn) {
-                                    BuiltInWidgetType.VOLUME_KNOB -> VolumeKnobWidget(interactive = !isEditing)
-                                    BuiltInWidgetType.BRIGHTNESS_BAR -> BrightnessWidget(interactive = !isEditing)
-                                    BuiltInWidgetType.MEDIA_PLAYER -> MediaControlWidget(
-                                        media = mediaPlayback,
-                                        hasNotificationAccess = hasNotificationAccess,
-                                        interactive = !isEditing,
-                                        onPrevious = onMediaPrev,
-                                        onTogglePlayPause = onMediaTogglePlayPause,
-                                        onNext = onMediaNext,
-                                        onRequestAccess = onOpenNotificationAccess,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                    BuiltInWidgetType.CLOCK_WIDGET -> {
-                                        Box(
-                                            modifier = Modifier.fillMaxSize(),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            val autoScale = (liveW.value / 320f).coerceIn(0.60f, 1.15f)
-                                            CustomLauncherClock(
-                                                clockStyle = settings.clockStyle,
-                                                clockScale = settings.clockScale * autoScale,
-                                                alignment = AppAlignment.CENTER,
-                                                showBattery = settings.showBatteryInClock,
-                                                fontStyle = settings.fontStyle,
-                                                textColor = ink
-                                            )
-                                        }
-                                    }
-                                    BuiltInWidgetType.BATTERY_STATUS -> CardlessBatteryGridWidget()
-                                    BuiltInWidgetType.QUICK_FOCUS -> CardlessFocusGridWidget(interactive = !isEditing)
-                                    null -> Unit
-                                }
-                            }
-
-                            widgetKey.startsWith("hosted_") -> {
-                                val id = widgetKey.removePrefix("hosted_").toIntOrNull()
-                                if (id != null) {
-                                    CardlessHostedAndroidWidget(
-                                        widgetId = id,
-                                        widthDp = liveW.value,
-                                        heightDp = liveH.value,
-                                        appWidgetHost = appWidgetHost,
-                                        appWidgetManager = appWidgetManager
-                                    )
-                                }
-                            }
-                        }
-
-                        if (isEditing) {
-                            Icon(
-                                imageVector = Icons.Outlined.DragIndicator,
-                                contentDescription = "Drag to move",
-                                tint = ink.copy(alpha = 0.72f),
-                                modifier = Modifier
-                                    .align(Alignment.TopStart)
-                                    .padding(6.dp)
-                                    .size(18.dp)
-                            )
-
-                            IconButton(
-                                onClick = {
-                                    if (selectedWidgetKey == widgetKey) selectedWidgetKey = null
-                                    if (widgetKey.startsWith("builtin_")) {
-                                        runCatching {
-                                            BuiltInWidgetType.valueOf(widgetKey.removePrefix("builtin_"))
-                                        }.getOrNull()?.let(onToggleBuiltInWidget)
-                                    } else {
-                                        widgetKey.removePrefix("hosted_").toIntOrNull()?.let(onRemoveSystemWidget)
-                                    }
-                                },
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(3.dp)
-                                    .size(26.dp)
-                                    .clip(CircleShape)
-                                    .background(palette.dialogBaseTint.copy(alpha = 0.92f))
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Close,
-                                    contentDescription = "Remove widget",
-                                    tint = palette.error,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                            }
-
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .padding(4.dp)
-                                    .size(26.dp)
-                                    .clip(CircleShape)
-                                    .background(palette.accent)
-                                    .pointerInput(widgetKey, placement, colPitchPx, rowPitchPx) {
-                                        detectDragGestures(
-                                            onDragStart = {
-                                                selectedWidgetKey = widgetKey
-                                                isDraggingThis = true
-                                                ghostPlacement = placement
-                                            },
-                                            onDragEnd = {
+                                                resizeDeltaX += dragAmount.x
+                                                resizeDeltaY += dragAmount.y
                                                 val dCols = (resizeDeltaX / colPitchPx).roundToInt()
                                                 val dRows = (resizeDeltaY / rowPitchPx).roundToInt()
-                                                val newColSpan = (placement.colSpan + dCols).coerceIn(1, GRID_COLUMNS - placement.col)
-                                                val newRowSpan = (placement.rowSpan + dRows).coerceIn(1, 5)
-                                                resizeDeltaX = 0f
-                                                resizeDeltaY = 0f
-                                                isDraggingThis = false
-                                                ghostPlacement = null
-                                                onMoveOrResizeWidget(widgetKey, placement.col, placement.row, newColSpan, newRowSpan)
-                                            },
-                                            onDragCancel = {
-                                                resizeDeltaX = 0f
-                                                resizeDeltaY = 0f
-                                                isDraggingThis = false
-                                                ghostPlacement = null
+                                                val nextColSpan = (originalPlacement.colSpan + dCols).coerceIn(1, GRID_COLUMNS - originalPlacement.col)
+                                                val nextRowSpan = (originalPlacement.rowSpan + dRows).coerceIn(1, 6)
+                                                ghostPlacement = originalPlacement.copy(
+                                                    colSpan = nextColSpan,
+                                                    rowSpan = nextRowSpan
+                                                )
                                             }
-                                        ) { change, dragAmount ->
-                                            change.consume()
-                                            resizeDeltaX += dragAmount.x
-                                            resizeDeltaY += dragAmount.y
-                                            val dCols = (resizeDeltaX / colPitchPx).roundToInt()
-                                            val dRows = (resizeDeltaY / rowPitchPx).roundToInt()
-                                            ghostPlacement = placement.copy(
-                                                colSpan = (placement.colSpan + dCols).coerceIn(1, GRID_COLUMNS - placement.col),
-                                                rowSpan = (placement.rowSpan + dRows).coerceIn(1, 5)
-                                            )
-                                        }
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.OpenInFull,
-                                    contentDescription = "Resize widget on grid",
-                                    tint = palette.onAccent,
-                                    modifier = Modifier.size(14.dp)
-                                )
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.OpenInFull,
+                                        contentDescription = "Resize widget on grid",
+                                        tint = palette.onAccent,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -742,7 +950,7 @@ private fun AccessibleGridButton(
     val palette = LocalGlassPalette.current
     Box(
         modifier = Modifier
-            .size(34.dp)
+            .size(32.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(palette.accent.copy(alpha = 0.16f))
             .clickable(onClick = onClick),
@@ -752,7 +960,7 @@ private fun AccessibleGridButton(
             imageVector = icon,
             contentDescription = description,
             tint = palette.primaryTextOnCard,
-            modifier = Modifier.size(17.dp)
+            modifier = Modifier.size(16.dp)
         )
     }
 }
@@ -768,7 +976,7 @@ private fun AccessibleTextGridButton(
             .clip(RoundedCornerShape(10.dp))
             .background(palette.accent.copy(alpha = 0.16f))
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 8.dp),
+            .padding(horizontal = 8.dp, vertical = 7.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
@@ -857,11 +1065,24 @@ private fun CardlessFocusGridWidget(interactive: Boolean) {
     }
 }
 
+/**
+ * Intercepts native Android widget touch events while in Edit mode so vertical scrolling,
+ * tapping to select, and hold-to-drag work smoothly right over large Calendar/Media widgets!
+ */
+private class EditAwareWidgetContainer(context: Context) : FrameLayout(context) {
+    var interactiveMode: Boolean = true
+
+    override fun onInterceptTouchEvent(ev: MotionEvent?): Boolean {
+        return !interactiveMode
+    }
+}
+
 @Composable
 private fun CardlessHostedAndroidWidget(
     widgetId: Int,
     widthDp: Float,
     heightDp: Float,
+    interactive: Boolean,
     appWidgetHost: AppWidgetHost,
     appWidgetManager: AppWidgetManager
 ) {
@@ -871,13 +1092,27 @@ private fun CardlessHostedAndroidWidget(
     if (providerInfo != null) {
         AndroidView(
             factory = { ctx ->
-                appWidgetHost.createView(ctx, widgetId, providerInfo).apply {
+                val hostView = appWidgetHost.createView(ctx, widgetId, providerInfo).apply {
                     setAppWidget(widgetId, providerInfo)
                     updateHostViewSize(this, widthDp, heightDp)
                 }
+                EditAwareWidgetContainer(ctx).apply {
+                    interactiveMode = interactive
+                    addView(
+                        hostView,
+                        FrameLayout.LayoutParams(
+                            FrameLayout.LayoutParams.MATCH_PARENT,
+                            FrameLayout.LayoutParams.MATCH_PARENT
+                        )
+                    )
+                }
             },
-            update = { hostView ->
-                updateHostViewSize(hostView, widthDp, heightDp)
+            update = { container ->
+                container.interactiveMode = interactive
+                val hostView = container.getChildAt(0) as? AppWidgetHostView
+                if (hostView != null) {
+                    updateHostViewSize(hostView, widthDp, heightDp)
+                }
             },
             modifier = Modifier.fillMaxSize()
         )

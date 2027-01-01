@@ -54,6 +54,8 @@ fun LauncherRootScreen(
     hasOverlayPermission: Boolean,
     hasWriteSettingsPermission: Boolean,
     backupStatusMessage: String?,
+    pendingNavTarget: Pair<String, Long>?,
+    onConsumeNavTarget: () -> Unit,
     onBindAndroidWidget: (AppWidgetProviderInfo) -> Unit,
     onRemoveSystemWidget: (Int) -> Unit,
     onPickWallpaperImage: () -> Unit,
@@ -88,6 +90,36 @@ fun LauncherRootScreen(
 
     if (selectedContextApp != null) {
         lastContextApp = selectedContextApp
+    }
+
+    // Handle deep navigation intents triggered by the Floating Radial Preset Dial
+    LaunchedEffect(pendingNavTarget) {
+        val nav = pendingNavTarget?.first?.uppercase() ?: return@LaunchedEffect
+        showThemeStudio = false
+        showCustomizeStudio = false
+        showTopAreaOptions = false
+        showWidgetPicker = false
+        showSearchOverlay = false
+        selectedContextApp = null
+        when (nav) {
+            "HOME" -> pagerState.animateScrollToPage(1)
+            "WIDGETS" -> pagerState.animateScrollToPage(0)
+            "NOTES" -> pagerState.animateScrollToPage(2)
+            "SEARCH" -> {
+                pagerState.scrollToPage(1)
+                showSearchOverlay = true
+            }
+            "THEMES" -> showThemeStudio = true
+            "SETTINGS" -> {
+                settingsStartCategory = SettingsCategory.APPEARANCE
+                showCustomizeStudio = true
+            }
+            "BUBBLE_SETTINGS" -> {
+                settingsStartCategory = SettingsCategory.BUBBLE
+                showCustomizeStudio = true
+            }
+        }
+        onConsumeNavTarget()
     }
 
     // Load real Android App Shortcuts dynamically whenever an app is long-pressed
@@ -189,6 +221,7 @@ fun LauncherRootScreen(
                         onPickSystemWidget = { showWidgetPicker = true },
                         onRemoveSystemWidget = onRemoveSystemWidget,
                         onMoveOrResizeWidget = viewModel::updateWidgetPlacement,
+                        onInsertTopSpace = { viewModel.insertWidgetSpaceAtTop(2) },
                         onMediaPrev = viewModel::mediaSkipPrevious,
                         onMediaTogglePlayPause = viewModel::mediaTogglePlayPause,
                         onMediaNext = viewModel::mediaSkipNext,
@@ -336,6 +369,7 @@ fun LauncherRootScreen(
             ) {
                 FrostSettingsPopover(
                     settings = settings,
+                    allApps = uiState.allApps,
                     hiddenApps = uiState.hiddenApps,
                     hasNotificationAccess = uiState.hasNotificationAccess,
                     hasCalendarPermission = uiState.hasCalendarPermission,
@@ -351,6 +385,10 @@ fun LauncherRootScreen(
                     onSyncWallpaperNow = viewModel::syncWallpaperToSystem,
                     onToggleFloatingBubble = onToggleFloatingBubble,
                     onUpdateFloatingBubbleOpacity = onUpdateFloatingBubbleOpacity,
+                    onAddDialShortcut = viewModel::addDialShortcut,
+                    onRemoveDialShortcut = viewModel::removeDialShortcut,
+                    onMoveDialShortcut = viewModel::moveDialShortcut,
+                    onResetDialShortcuts = viewModel::resetDialShortcuts,
                     onUpdateSettings = viewModel::updateSettings,
                     onCreateFolder = { name -> viewModel.createFolder(name) },
                     onDeleteFolder = viewModel::deleteFolder,
