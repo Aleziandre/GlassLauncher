@@ -107,6 +107,7 @@ enum class QuickActionType(val displayName: String) {
     SEARCH("Search"),
     THEME_STUDIO("Themes"),
     CUSTOMIZE("Customize"),
+    HIDDEN_APPS("Hidden Space"),
     NONE("Hidden")
 }
 

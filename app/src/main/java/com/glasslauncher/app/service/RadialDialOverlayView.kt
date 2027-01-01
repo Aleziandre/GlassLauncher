@@ -22,8 +22,8 @@ import androidx.compose.ui.graphics.toArgb
 import com.glasslauncher.app.data.DialShortcutItem
 import com.glasslauncher.app.data.DialShortcutKind
 import com.glasslauncher.app.ui.theme.GlassPalette
-import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.min
@@ -31,10 +31,11 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
- * Theme-matched 90°–108° Quarter-Arc Radial Preset Dial overlay:
- * - Automatically orients into the open screen quadrant (e.g., North-to-West when anchored bottom-right).
- * - Supports BOTH Press-Hold-and-Slide release AND Press-Hold-Release-then-Tap activation!
- * - Aligns live with the active GlassLauncher theme palette & frost opacity.
+ * Theme-matched Radial Quarter-Arc Preset Dial supporting up to 10 customizable shortcuts:
+ * - 1..5 shortcuts: crisp single-ring 104° quarter-arc.
+ * - 6..10 shortcuts: automatically expands into a sleek 2-tier concentric quarter-arc (inner + outer ring)
+ *   so every single wedge stays spacious, readable, and easy to hit by Hold-and-Slide OR Tap!
+ * - Aligns pixel-exact to the bubble's on-screen anchor regardless of status bar / display cutout.
  */
 @SuppressLint("ViewConstructor")
 class RadialDialOverlayView(
@@ -47,6 +48,7 @@ class RadialDialOverlayView(
     private val frostOpacity: Float,
     private val animationSpeed: Float = 1.0f,
     private val reducedMotion: Boolean = false,
+    private val headerCaption: String? = null,
     private val onActivate: (DialShortcutItem) -> Unit,
     private val onDismiss: () -> Unit
 ) : View(context) {
@@ -59,13 +61,21 @@ class RadialDialOverlayView(
     var isLatchedForTap: Boolean = false
         private set
 
-    // Computed layout geometry (in local view coordinates!)
+    private val isDualRing: Boolean
+        get() = shortcuts.size > 5
+    private val innerRingCount: Int
+        get() = if (isDualRing) shortcuts.size / 2 else shortcuts.size
+    private val outerRingCount: Int
+        get() = if (isDualRing) shortcuts.size - innerRingCount else 0
+
+    // Computed geometry in local view coordinates
     private var cx: Float = rawAnchorX
     private var cy: Float = rawAnchorY
-    private var innerR: Float = dp(92f)
-    private var outerR: Float = dp(174f)
-    private var startAngleDeg: Float = 274f
-    private var sweepAngleDeg: Float = -106f
+    private var innerR: Float = dp(82f)
+    private var midR: Float = dp(142f)
+    private var outerR: Float = dp(200f)
+    private var startAngleDeg: Float = 272f
+    private var sweepAngleDeg: Float = -104f
 
     // Reusable Paints
     private val scrimPaint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -97,10 +107,8 @@ class RadialDialOverlayView(
     }
 
     private val accentArgb = palette.accent.toArgb()
-    private val onAccentArgb = palette.onAccent.toArgb()
     private val cardArgb = palette.dialogBaseTint.toArgb()
     private val textArgb = palette.primaryTextOnCard.toArgb()
-    private val subTextArgb = palette.secondaryTextOnCard.toArgb()
     private val scrimArgb = palette.scrimColor.toArgb()
 
     private val openAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
@@ -115,8 +123,8 @@ class RadialDialOverlayView(
     init {
         isClickable = true
         isFocusable = true
-        wedgeFillPaint.pathEffect = CornerPathEffect(dp(11f))
-        wedgeStrokePaint.pathEffect = CornerPathEffect(dp(11f))
+        wedgeFillPaint.pathEffect = CornerPathEffect(dp(10f))
+        wedgeStrokePaint.pathEffect = CornerPathEffect(dp(10f))
         trayFillPaint.pathEffect = CornerPathEffect(dp(18f))
         trayStrokePaint.pathEffect = CornerPathEffect(dp(18f))
         spokePaint.pathEffect = DashPathEffect(floatArrayOf(dp(4f), dp(5f)), 0f)
@@ -144,7 +152,6 @@ class RadialDialOverlayView(
 
     private fun computeGeometry(w: Float, h: Float) {
         if (w <= 0f || h <= 0f) return
-        // Convert screen coordinates to exact local view coordinates so status bar / cutout insets NEVER shift the hub!
         val selfLoc = IntArray(2)
         getLocationOnScreen(selfLoc)
         val localAnchorX = rawAnchorX - selfLoc[0]
@@ -161,12 +168,19 @@ class RadialDialOverlayView(
 
         val horizSpace = if (isRight) cx - dp(22f) else (w - cx) - dp(22f)
         val vertSpace = if (isLower) cy - dp(48f) else (h - cy) - dp(48f)
-        val maxFitR = min(horizSpace, vertSpace).coerceIn(dp(146f), dp(212f))
+        val maxFitR = min(horizSpace, vertSpace).coerceIn(dp(154f), dp(228f))
 
-        outerR = maxFitR
-        innerR = (outerR * 0.53f).coerceAtLeast(dp(82f))
+        if (isDualRing) {
+            outerR = maxFitR
+            innerR = (outerR * 0.34f).coerceAtLeast(dp(64f))
+            midR = (innerR + outerR) * 0.5f
+        } else {
+            outerR = maxFitR.coerceAtMost(dp(212f))
+            innerR = (outerR * 0.53f).coerceAtLeast(dp(82f))
+            midR = innerR
+        }
 
-        val sweep = 104f
+        val sweep = if (isDualRing) 116f else 104f
         when {
             isRight && isLower -> {
                 startAngleDeg = 272f
@@ -187,25 +201,19 @@ class RadialDialOverlayView(
         }
     }
 
-    /** Called continuously by FloatingBubbleService while user holds & slides from the bubble. */
     fun updateSlidePointer(rawX: Float, rawY: Float): Int {
         val loc = IntArray(2)
         getLocationOnScreen(loc)
-        val localX = rawX - loc[0]
-        val localY = rawY - loc[1]
-        return updateLocalPointer(localX, localY)
+        return updateLocalPointer(rawX - loc[0], rawY - loc[1])
     }
 
-    /** Transitions from hold-drag into latched tap mode if user released on the center dial. */
     fun latchForTapMode() {
         isLatchedForTap = true
         hoveredIndex = -1
         invalidate()
     }
 
-    fun getHoveredShortcut(): DialShortcutItem? {
-        return shortcuts.getOrNull(hoveredIndex)
-    }
+    fun getHoveredShortcut(): DialShortcutItem? = shortcuts.getOrNull(hoveredIndex)
 
     private fun updateLocalPointer(x: Float, y: Float): Int {
         if (shortcuts.isEmpty()) return -1
@@ -213,8 +221,7 @@ class RadialDialOverlayView(
         val dy = y - cy
         val dist = hypot(dx, dy)
 
-        // Dead zone over center dial lets user release to latch for tap mode or cancel
-        if (dist < dp(46f)) {
+        if (dist < dp(44f)) {
             if (hoveredIndex != -1) {
                 hoveredIndex = -1
                 invalidate()
@@ -222,17 +229,24 @@ class RadialDialOverlayView(
             return -1
         }
 
-        // Convert pointer vector into degrees [0, 360)
-        val rawDeg = ((Math.toDegrees(kotlin.math.atan2(dy.toDouble(), dx.toDouble())).toFloat()) + 360f) % 360f
-
-        // Signed angular offset from startAngleDeg in the direction of sweepAngleDeg
+        val rawDeg = ((Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat()) + 360f) % 360f
         val rel = signedDeltaInSweepDirection(rawDeg, startAngleDeg, sweepAngleDeg)
         val absSweep = abs(sweepAngleDeg)
         val tolerance = 14f
 
         val nextIdx = if (rel >= -tolerance && rel <= absSweep + tolerance && dist <= outerR + dp(72f)) {
             val clamped = rel.coerceIn(0f, absSweep - 0.001f)
-            ((clamped / absSweep) * shortcuts.size).toInt().coerceIn(0, shortcuts.lastIndex)
+            if (isDualRing) {
+                if (dist <= midR) {
+                    val slot = ((clamped / absSweep) * innerRingCount).toInt().coerceIn(0, innerRingCount - 1)
+                    slot
+                } else {
+                    val slot = ((clamped / absSweep) * outerRingCount).toInt().coerceIn(0, outerRingCount - 1)
+                    innerRingCount + slot
+                }
+            } else {
+                ((clamped / absSweep) * shortcuts.size).toInt().coerceIn(0, shortcuts.lastIndex)
+            }
         } else {
             -1
         }
@@ -293,13 +307,13 @@ class RadialDialOverlayView(
         scrimPaint.color = withAlpha(scrimArgb, baseScrimAlpha)
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), scrimPaint)
 
-        val animatedInnerR = innerR * (0.45f + 0.55f * p)
-        val animatedOuterR = outerR * (0.45f + 0.55f * p)
-        val count = shortcuts.size.coerceAtLeast(1)
+        val scale = 0.45f + 0.55f * p
+        val animInnerR = innerR * scale
+        val animMidR = midR * scale
+        val animOuterR = outerR * scale
 
-        // 2. Curved Outer Precision Tick Ruler & "PRESET DIAL" caption
-        val tickInner = animatedOuterR + dp(10f)
-        val tickOuter = animatedOuterR + dp(15f)
+        // 2. Curved Outer Precision Tick Ruler & Arc Caption
+        val tickInner = animOuterR + dp(9f)
         val tickSteps = 32
         tickPaint.strokeWidth = dp(1f)
         for (i in 0..tickSteps) {
@@ -318,33 +332,31 @@ class RadialDialOverlayView(
             )
         }
 
-        // Subtle curved arc label outside the tick scale
-        val labelArcR = tickOuter + dp(13f)
+        val labelArcR = tickInner + dp(18f)
         val arcLabelPath = Path()
         val labelRect = RectF(cx - labelArcR, cy - labelArcR, cx + labelArcR, cy + labelArcR)
         val textSweep = abs(sweepAngleDeg)
         val minAngle = min(startAngleDeg, startAngleDeg + sweepAngleDeg)
-        // Draw left-to-right along the top/bottom curve so text is always upright!
         val midAngleNorm = ((startAngleDeg + sweepAngleDeg * 0.5f) % 360f + 360f) % 360f
         if (midAngleNorm in 180f..360f) {
             arcLabelPath.addArc(labelRect, minAngle, textSweep)
         } else {
             arcLabelPath.addArc(labelRect, minAngle + textSweep, -textSweep)
         }
-        arcTitlePaint.textSize = dp(9.5f)
+        arcTitlePaint.textSize = dp(9.2f)
         arcTitlePaint.letterSpacing = 0.16f
-        arcTitlePaint.color = withAlpha(textArgb, (185 * alphaP).roundToInt())
-        val caption = if (isLatchedForTap) "TAP A SHORTCUT" else "PRESET DIAL · SLIDE OR TAP"
+        arcTitlePaint.color = withAlpha(textArgb, (190 * alphaP).roundToInt())
+        val caption = headerCaption ?: if (isLatchedForTap) "TAP A SHORTCUT" else "PRESET DIAL · SLIDE OR TAP"
         canvas.drawTextOnPath(caption, arcLabelPath, 0f, 0f, arcTitlePaint)
 
-        // 3. Outer Unified Curved Glass Tray behind all wedges
+        // 3. Outer Unified Curved Glass Tray
         val trayPadR = dp(6f)
         val trayPadAngle = if (sweepAngleDeg >= 0f) 2.5f else -2.5f
         val trayPath = buildAnnularWedgePath(
             cx = cx,
             cy = cy,
-            rInner = (animatedInnerR - trayPadR).coerceAtLeast(dp(44f)),
-            rOuter = animatedOuterR + trayPadR,
+            rInner = (animInnerR - trayPadR).coerceAtLeast(dp(38f)),
+            rOuter = animOuterR + trayPadR,
             startDeg = startAngleDeg - trayPadAngle,
             sweepDeg = sweepAngleDeg + trayPadAngle * 2f
         )
@@ -355,15 +367,16 @@ class RadialDialOverlayView(
         canvas.drawPath(trayPath, trayFillPaint)
         canvas.drawPath(trayPath, trayStrokePaint)
 
-        // 4. Subtle Dashed Radial Spokes from center dial to each wedge center
+        // 4. Subtle Dashed Radial Spokes
         spokePaint.strokeWidth = dp(1f)
         spokePaint.color = withAlpha(accentArgb, (68 * alphaP).roundToInt())
-        val perWedgeSweep = sweepAngleDeg / count
-        for (i in 0 until count) {
-            val midDeg = startAngleDeg + perWedgeSweep * (i + 0.5f)
+        val spokeCount = innerRingCount.coerceAtLeast(1)
+        val spokeStep = sweepAngleDeg / spokeCount
+        for (i in 0 until spokeCount) {
+            val midDeg = startAngleDeg + spokeStep * (i + 0.5f)
             val rad = Math.toRadians(midDeg.toDouble())
-            val spokeStart = dp(36f)
-            val spokeEnd = (animatedInnerR - dp(6f)).coerceAtLeast(spokeStart + 1f)
+            val spokeStart = dp(35f)
+            val spokeEnd = (animInnerR - dp(5f)).coerceAtLeast(spokeStart + 1f)
             canvas.drawLine(
                 cx + (spokeStart * cos(rad)).toFloat(),
                 cy + (spokeStart * sin(rad)).toFloat(),
@@ -373,29 +386,117 @@ class RadialDialOverlayView(
             )
         }
 
-        // 5. Individual Curved Glass Wedges
+        // 5. Render Wedges (Single Ring for 1..5, Dual Concentric Rings for 6..10!)
+        if (isDualRing) {
+            val gapR = dp(3.5f)
+            drawWedgeBand(
+                canvas = canvas,
+                startIdx = 0,
+                count = innerRingCount,
+                r0 = animInnerR,
+                r1 = (animMidR - gapR).coerceAtLeast(animInnerR + dp(20f)),
+                alphaP = alphaP,
+                compact = true
+            )
+            drawWedgeBand(
+                canvas = canvas,
+                startIdx = innerRingCount,
+                count = outerRingCount,
+                r0 = animMidR + gapR,
+                r1 = animOuterR,
+                alphaP = alphaP,
+                compact = true
+            )
+        } else {
+            drawWedgeBand(
+                canvas = canvas,
+                startIdx = 0,
+                count = shortcuts.size,
+                r0 = animInnerR,
+                r1 = animOuterR,
+                alphaP = alphaP,
+                compact = false
+            )
+        }
+
+        // 6. Concentric Glowing Center Dial Hub
+        val hubR = dp(30f)
+        for (ring in 1..2) {
+            val r = hubR + dp(7f * ring) * alphaP
+            centerRingPaint.strokeWidth = dp(1.2f)
+            centerRingPaint.color = withAlpha(accentArgb, ((85 - ring * 28) * alphaP).roundToInt().coerceAtLeast(0))
+            canvas.drawCircle(cx, cy, r, centerRingPaint)
+        }
+
+        centerFillPaint.shader = RadialGradient(
+            cx,
+            cy,
+            hubR,
+            intArrayOf(
+                withAlpha(accentArgb, (55 * alphaP).roundToInt()),
+                withAlpha(cardArgb, (242 * alphaP).roundToInt())
+            ),
+            null,
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawCircle(cx, cy, hubR, centerFillPaint)
+        centerFillPaint.shader = null
+
+        centerRingPaint.strokeWidth = dp(2.2f)
+        centerRingPaint.color = withAlpha(accentArgb, (230 * alphaP).roundToInt())
+        canvas.drawCircle(cx, cy, hubR, centerRingPaint)
+
+        centerRingPaint.strokeWidth = dp(1f)
+        centerRingPaint.color = withAlpha(textArgb, (90 * alphaP).roundToInt())
+        canvas.drawCircle(cx, cy, hubR - dp(5f), centerRingPaint)
+
+        val hoveredItem = shortcuts.getOrNull(hoveredIndex)
+        centerSubPaint.textSize = dp(if (hoveredItem != null) 8.3f else 10f)
+        centerSubPaint.color = withAlpha(if (hoveredItem != null) accentArgb else textArgb, (245 * alphaP).roundToInt())
+        val centerLabel = when {
+            hoveredItem != null -> hoveredItem.label.uppercase().take(8)
+            isLatchedForTap -> "✕"
+            else -> "◎"
+        }
+        val textOffsetY = (centerSubPaint.descent() + centerSubPaint.ascent()) * 0.5f
+        canvas.drawText(centerLabel, cx, cy - textOffsetY, centerSubPaint)
+    }
+
+    private fun drawWedgeBand(
+        canvas: Canvas,
+        startIdx: Int,
+        count: Int,
+        r0: Float,
+        r1: Float,
+        alphaP: Float,
+        compact: Boolean
+    ) {
+        if (count <= 0) return
+        val perSweep = sweepAngleDeg / count
         val gapDeg = if (sweepAngleDeg >= 0f) 1.8f else -1.8f
+
         for (i in 0 until count) {
-            val item = shortcuts[i]
-            val isHovered = i == hoveredIndex
-            val wStart = startAngleDeg + perWedgeSweep * i + gapDeg * 0.5f
-            val wSweep = perWedgeSweep - gapDeg
-            val popOut = if (isHovered) dp(7f) else 0f
-            val wInner = animatedInnerR + popOut * 0.4f
-            val wOuter = animatedOuterR + popOut
+            val globalIdx = startIdx + i
+            val item = shortcuts.getOrNull(globalIdx) ?: continue
+            val isHovered = globalIdx == hoveredIndex
+            val wStart = startAngleDeg + perSweep * i + gapDeg * 0.5f
+            val wSweep = perSweep - gapDeg
+            val popOut = if (isHovered) dp(6f) else 0f
+            val wInner = r0 + popOut * 0.35f
+            val wOuter = r1 + popOut
 
             val wedgePath = buildAnnularWedgePath(cx, cy, wInner, wOuter, wStart, wSweep)
 
             if (isHovered) {
                 val midDeg = wStart + wSweep * 0.5f
                 val midRad = Math.toRadians(midDeg.toDouble())
-                val midR = (wInner + wOuter) * 0.5f
-                val gx = cx + (midR * cos(midRad)).toFloat()
-                val gy = cy + (midR * sin(midRad)).toFloat()
+                val midRadR = (wInner + wOuter) * 0.5f
+                val gx = cx + (midRadR * cos(midRad)).toFloat()
+                val gy = cy + (midRadR * sin(midRad)).toFloat()
                 wedgeFillPaint.shader = RadialGradient(
                     gx,
                     gy,
-                    dp(58f),
+                    dp(56f),
                     intArrayOf(
                         withAlpha(accentArgb, (115 * alphaP).roundToInt()),
                         withAlpha(cardArgb, (235 * alphaP).roundToInt())
@@ -416,15 +517,14 @@ class RadialDialOverlayView(
             canvas.drawPath(wedgePath, wedgeFillPaint)
             canvas.drawPath(wedgePath, wedgeStrokePaint)
 
-            // Icon + Uppercase Label centered in the wedge
             val midDeg = wStart + wSweep * 0.5f
             val midRad = Math.toRadians(midDeg.toDouble())
-            val midR = (wInner + wOuter) * 0.5f
-            val wx = cx + (midR * cos(midRad)).toFloat()
-            val wy = cy + (midR * sin(midRad)).toFloat()
+            val midRadR = (wInner + wOuter) * 0.5f
+            val wx = cx + (midRadR * cos(midRad)).toFloat()
+            val wy = cy + (midRadR * sin(midRad)).toFloat()
 
-            val iconSize = dp(22f)
-            val iconCenterY = wy - dp(7f)
+            val iconSize = dp(if (compact) 18f else 22f)
+            val iconCenterY = wy - dp(if (compact) 5.5f else 7f)
             val tint = if (isHovered) accentArgb else textArgb
 
             val appDrawable = if (item.kind == DialShortcutKind.APP) appIcons[item.target] else null
@@ -449,56 +549,12 @@ class RadialDialOverlayView(
                 )
             }
 
-            labelPaint.textSize = dp(9.2f)
+            labelPaint.textSize = dp(if (compact) 7.8f else 9.2f)
             labelPaint.color = withAlpha(if (isHovered) accentArgb else textArgb, (240 * alphaP).roundToInt())
-            val shortLabel = item.label.uppercase().let { if (it.length > 9) it.take(8) + "…" else it }
-            canvas.drawText(shortLabel, wx, wy + dp(15f), labelPaint)
+            val maxChars = if (compact) 7 else 9
+            val shortLabel = item.label.uppercase().let { if (it.length > maxChars) it.take(maxChars - 1) + "…" else it }
+            canvas.drawText(shortLabel, wx, wy + dp(if (compact) 12.5f else 15f), labelPaint)
         }
-
-        // 6. Concentric Glowing Center Dial Hub (faithful to concept image!)
-        val hubR = dp(31f)
-        // Outer soft wave rings
-        for (ring in 1..2) {
-            val r = hubR + dp(7f * ring) * alphaP
-            centerRingPaint.strokeWidth = dp(1.2f)
-            centerRingPaint.color = withAlpha(accentArgb, ((85 - ring * 28) * alphaP).roundToInt().coerceAtLeast(0))
-            canvas.drawCircle(cx, cy, r, centerRingPaint)
-        }
-
-        // Luminous hub core
-        centerFillPaint.shader = RadialGradient(
-            cx,
-            cy,
-            hubR,
-            intArrayOf(
-                withAlpha(accentArgb, (55 * alphaP).roundToInt()),
-                withAlpha(cardArgb, (242 * alphaP).roundToInt())
-            ),
-            null,
-            Shader.TileMode.CLAMP
-        )
-        canvas.drawCircle(cx, cy, hubR, centerFillPaint)
-        centerFillPaint.shader = null
-
-        centerRingPaint.strokeWidth = dp(2.2f)
-        centerRingPaint.color = withAlpha(accentArgb, (230 * alphaP).roundToInt())
-        canvas.drawCircle(cx, cy, hubR, centerRingPaint)
-
-        centerRingPaint.strokeWidth = dp(1f)
-        centerRingPaint.color = withAlpha(textArgb, (90 * alphaP).roundToInt())
-        canvas.drawCircle(cx, cy, hubR - dp(5f), centerRingPaint)
-
-        // Center text: shows hovered shortcut name for crisp confirmation, or "CLOSE"/"◎"
-        val hoveredItem = shortcuts.getOrNull(hoveredIndex)
-        centerSubPaint.textSize = dp(if (hoveredItem != null) 8.5f else 10f)
-        centerSubPaint.color = withAlpha(if (hoveredItem != null) accentArgb else textArgb, (245 * alphaP).roundToInt())
-        val centerLabel = when {
-            hoveredItem != null -> hoveredItem.label.uppercase().take(8)
-            isLatchedForTap -> "✕"
-            else -> "◎"
-        }
-        val textOffsetY = (centerSubPaint.descent() + centerSubPaint.ascent()) * 0.5f
-        canvas.drawText(centerLabel, cx, cy - textOffsetY, centerSubPaint)
     }
 
     private fun buildAnnularWedgePath(
@@ -533,7 +589,7 @@ class RadialDialOverlayView(
         color: Int
     ) {
         glyphPaint.color = color
-        glyphPaint.strokeWidth = dp(1.85f)
+        glyphPaint.strokeWidth = dp(1.8f)
         glyphFillPaint.color = color
 
         when (item.target.uppercase()) {
@@ -568,12 +624,53 @@ class RadialDialOverlayView(
                 canvas.drawLine(x - radius * 0.35f, y + radius * 0.08f, x + radius * 0.35f, y + radius * 0.08f, glyphPaint)
                 canvas.drawLine(x - radius * 0.35f, y + radius * 0.44f, x + radius * 0.1f, y + radius * 0.44f, glyphPaint)
             }
+            "HIDDEN" -> {
+                // Padlock icon for Hidden Space
+                val arch = RectF(x - radius * 0.45f, y - radius * 0.88f, x + radius * 0.45f, y - radius * 0.02f)
+                canvas.drawArc(arch, 180f, 180f, false, glyphPaint)
+                canvas.drawRoundRect(x - radius * 0.7f, y - radius * 0.15f, x + radius * 0.7f, y + radius * 0.82f, dp(3f), dp(3f), glyphPaint)
+                canvas.drawCircle(x, y + radius * 0.32f, radius * 0.14f, glyphFillPaint)
+            }
+            "RECENTS" -> {
+                // Stacked app cards icon for Recent Apps
+                canvas.drawRoundRect(x - radius * 0.82f, y - radius * 0.52f, x + radius * 0.32f, y + radius * 0.78f, dp(3f), dp(3f), glyphPaint)
+                canvas.drawRoundRect(x - radius * 0.32f, y - radius * 0.82f, x + radius * 0.82f, y + radius * 0.48f, dp(3f), dp(3f), glyphPaint)
+            }
+            "GEMINI" -> {
+                // Iconic 4-point Gemini star sparkle
+                val p = Path().apply {
+                    moveTo(x, y - radius * 0.96f)
+                    quadTo(x, y, x + radius * 0.96f, y)
+                    quadTo(x, y, x, y + radius * 0.96f)
+                    quadTo(x, y, x - radius * 0.96f, y)
+                    quadTo(x, y, x, y - radius * 0.96f)
+                    close()
+                }
+                canvas.drawPath(p, glyphFillPaint)
+            }
+            "LENS" -> {
+                // Google Lens viewfinder corners + center dot
+                val s = radius * 0.82f
+                val corner = radius * 0.36f
+                // Top-left
+                canvas.drawLine(x - s, y - s + corner, x - s, y - s, glyphPaint)
+                canvas.drawLine(x - s, y - s, x - s + corner, y - s, glyphPaint)
+                // Top-right
+                canvas.drawLine(x + s - corner, y - s, x + s, y - s, glyphPaint)
+                canvas.drawLine(x + s, y - s, x + s, y - s + corner, glyphPaint)
+                // Bottom-left
+                canvas.drawLine(x - s, y + s - corner, x - s, y + s, glyphPaint)
+                canvas.drawLine(x - s, y + s, x - s + corner, y + s, glyphPaint)
+                // Bottom-right lens dot
+                canvas.drawCircle(x + s * 0.65f, y + s * 0.65f, radius * 0.16f, glyphFillPaint)
+                // Center ring
+                canvas.drawCircle(x, y, radius * 0.34f, glyphPaint)
+            }
             "SEARCH" -> {
                 canvas.drawCircle(x - radius * 0.15f, y - radius * 0.15f, radius * 0.58f, glyphPaint)
                 canvas.drawLine(x + radius * 0.28f, y + radius * 0.28f, x + radius * 0.85f, y + radius * 0.85f, glyphPaint)
             }
             "THEMES" -> {
-                // 4-point sparkle
                 val p = Path().apply {
                     moveTo(x, y - radius)
                     quadTo(x, y, x + radius, y)
@@ -596,7 +693,6 @@ class RadialDialOverlayView(
                 canvas.drawLine(x - radius * 0.35f, y - radius * 0.78f, x + radius * 0.35f, y - radius * 0.78f, glyphPaint)
             }
             "PLAY_PAUSE", "MUSIC" -> {
-                // Music note
                 canvas.drawCircle(x - radius * 0.35f, y + radius * 0.45f, radius * 0.26f, glyphFillPaint)
                 canvas.drawLine(x - radius * 0.12f, y + radius * 0.42f, x - radius * 0.12f, y - radius * 0.75f, glyphPaint)
                 canvas.drawLine(x - radius * 0.12f, y - radius * 0.75f, x + radius * 0.65f, y - radius * 0.5f, glyphPaint)

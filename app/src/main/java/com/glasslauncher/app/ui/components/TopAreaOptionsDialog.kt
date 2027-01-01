@@ -16,6 +16,7 @@ import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.BubbleChart
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Wallpaper
 import androidx.compose.material.icons.outlined.Widgets
@@ -40,11 +41,13 @@ import com.glasslauncher.app.ui.theme.LocalGlassPalette
 fun TopAreaOptionsDialog(
     floatingBubbleEnabled: Boolean,
     hasCustomWallpaper: Boolean,
+    hiddenAppCount: Int,
     onDismiss: () -> Unit,
     onPickWallpaperImage: () -> Unit,
     onOpenSystemWallpaperPicker: () -> Unit,
     onClearCustomWallpaper: () -> Unit,
     onOpenThemeStudio: () -> Unit,
+    onOpenHiddenSpace: () -> Unit,
     onOpenSettings: () -> Unit,
     onToggleFloatingBubble: () -> Unit,
     onOpenWidgets: () -> Unit
@@ -131,9 +134,19 @@ fun TopAreaOptionsDialog(
                 )
 
                 TopOptionRow(
+                    icon = Icons.Outlined.Lock,
+                    title = "Hidden Space ($hiddenAppCount)",
+                    subtitle = "Private apps vault (also double-tap above Notes)",
+                    onClick = {
+                        onDismiss()
+                        onOpenHiddenSpace()
+                    }
+                )
+
+                TopOptionRow(
                     icon = Icons.Outlined.BubbleChart,
-                    title = if (floatingBubbleEnabled) "Turn Off Floating Bubble" else "Turn On Floating Bubble",
-                    subtitle = "Volume, brightness & media over any app",
+                    title = if (floatingBubbleEnabled) "Turn Off Floating Dial" else "Turn On Floating Dial",
+                    subtitle = "Quick control dial & radial shortcuts over any app",
                     onClick = {
                         onDismiss()
                         onToggleFloatingBubble()

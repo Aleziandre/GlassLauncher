@@ -817,6 +817,9 @@ class FloatingBubbleService : Service() {
 
             DialShortcutKind.ACTION -> {
                 when (item.target.uppercase()) {
+                    "RECENTS" -> showRecentAppsDial()
+                    "GEMINI" -> launchGoogleGemini()
+                    "LENS" -> launchGoogleLens()
                     "CAMERA" -> {
                         val camIntent = Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA).apply {
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -855,6 +858,145 @@ class FloatingBubbleService : Service() {
                 }
             }
         }
+    }
+
+    private fun showRecentAppsDial() {
+        val recentPkgs = currentSettings.recentPackages.take(6)
+        if (recentPkgs.isEmpty()) {
+            // If no recent apps recorded yet, open Home search cleanly
+            val intent = Intent(this, MainActivity::class.java).apply {
+                putExtra(EXTRA_NAV_TARGET, "SEARCH")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            }
+            runCatching { startActivity(intent) }
+            return
+        }
+
+        val metrics = resources.displayMetrics
+        var anchorX = metrics.widthPixels - dp(39f).toFloat()
+        var anchorY = metrics.heightPixels * 0.68f
+        bubbleView?.let { bv ->
+            if (bv.isAttachedToWindow && bv.width > 0 && bv.height > 0) {
+                val loc = IntArray(2)
+                bv.getLocationOnScreen(loc)
+                anchorX = loc[0] + bv.width * 0.5f
+                anchorY = loc[1] + bv.height * 0.5f
+            } else {
+                bubbleParams?.let { bp ->
+                    anchorX = bp.x + dp(27f).toFloat()
+                    anchorY = bp.y + dp(27f).toFloat()
+                }
+            }
+        }
+
+        val recentItems = mutableListOf<DialShortcutItem>()
+        val appIcons = LinkedHashMap<String, Drawable>()
+        recentPkgs.forEach { pkg ->
+            val appInfo = runCatching { packageManager.getApplicationInfo(pkg, 0) }.getOrNull() ?: return@forEach
+            val label = runCatching { packageManager.getApplicationLabel(appInfo).toString() }.getOrDefault(pkg)
+            runCatching { packageManager.getApplicationIcon(pkg) }.getOrNull()?.let { appIcons[pkg] = it }
+            recentItems.add(
+                DialShortcutItem(
+                    id = "recent_$pkg",
+                    kind = DialShortcutKind.APP,
+                    label = label,
+                    target = pkg
+                )
+            )
+        }
+        if (recentItems.isEmpty()) return
+
+        removeRadialDial()
+        removeQuickControls()
+        isRadialOpen = true
+        bubbleView?.visibility = View.GONE
+
+        val dialView = RadialDialOverlayView(
+            context = this,
+            rawAnchorX = anchorX,
+            rawAnchorY = anchorY,
+            shortcuts = recentItems,
+            appIcons = appIcons,
+            palette = currentPalette,
+            frostOpacity = currentSettings.frostOpacity,
+            animationSpeed = currentSettings.animationSpeed,
+            reducedMotion = currentSettings.reducedMotion,
+            headerCaption = "RECENT APPS · TAP TO SWITCH",
+            onActivate = { chosen ->
+                removeRadialDial()
+                executeDialShortcut(chosen)
+            },
+            onDismiss = {
+                removeRadialDial()
+            }
+        ).apply {
+            latchForTapMode()
+        }
+
+        radialDialView = dialView
+        runCatching { windowManager.addView(dialView, fullScreenOverlayParams()) }
+    }
+
+    private fun launchGoogleGemini() {
+        // 1. Try launching the Google Gemini app directly
+        val bardLaunch = packageManager.getLaunchIntentForPackage("com.google.android.apps.bard")?.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (bardLaunch != null && runCatching { startActivity(bardLaunch) }.isSuccess) return
+
+        // 2. Try invoking the system Voice / Gemini Assistant overlay directly over the active app!
+        val voiceAssist = Intent(Intent.ACTION_VOICE_COMMAND).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (runCatching { startActivity(voiceAssist) }.isSuccess) return
+
+        val assist = Intent(Intent.ACTION_ASSIST).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (runCatching { startActivity(assist) }.isSuccess) return
+
+        // 3. Fallback to Google app or Gemini web
+        val googleApp = packageManager.getLaunchIntentForPackage("com.google.android.googlequicksearchbox")?.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (googleApp != null && runCatching { startActivity(googleApp) }.isSuccess) return
+
+        val web = Intent(Intent.ACTION_VIEW, Uri.parse("https://gemini.google.com")).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { startActivity(web) }
+    }
+
+    private fun launchGoogleLens() {
+        // 1. Direct Google Lens URI inside the Google app (works on virtually all Android devices!)
+        val googleAppLens = Intent(Intent.ACTION_VIEW, Uri.parse("googleapp://lens")).apply {
+            setPackage("com.google.android.googlequicksearchbox")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (runCatching { startActivity(googleAppLens) }.isSuccess) return
+
+        // 2. Standalone Google Lens app if installed
+        val standaloneLens = packageManager.getLaunchIntentForPackage("com.google.ar.lens")?.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (standaloneLens != null && runCatching { startActivity(standaloneLens) }.isSuccess) return
+
+        // 3. Google Lens action / System Screen Search (Circle to Search / Assist)
+        val lensAction = Intent("com.google.android.googlequicksearchbox.LENS").apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (runCatching { startActivity(lensAction) }.isSuccess) return
+
+        val assist = Intent(Intent.ACTION_ASSIST).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (runCatching { startActivity(assist) }.isSuccess) return
+
+        // 4. Web fallback
+        val web = Intent(Intent.ACTION_VIEW, Uri.parse("https://lens.google.com")).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { startActivity(web) }
     }
 
     private fun overlayWindowType(): Int = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {

@@ -13,6 +13,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -58,13 +59,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.glasslauncher.app.data.HapticStrength
 import com.glasslauncher.app.data.NoteItem
 import com.glasslauncher.app.data.TaskItem
+import com.glasslauncher.app.ui.components.triggerLauncherHaptic
 import com.glasslauncher.app.ui.theme.GlassSurface
 import com.glasslauncher.app.ui.theme.LocalFrostOpacity
 import com.glasslauncher.app.ui.theme.LocalGlassPalette
@@ -81,18 +87,22 @@ fun NotesTasksPanel(
     tasks: List<TaskItem>,
     notes: List<NoteItem>,
     alignedTopOffsetDp: Dp,
+    hapticStrength: HapticStrength = HapticStrength.CRISP,
     onAddTask: (String) -> Unit,
     onToggleTask: (String) -> Unit,
     onDeleteTask: (String) -> Unit,
     onAddNote: (title: String, body: String) -> Unit,
     onUpdateNote: (id: String, title: String, body: String) -> Unit,
     onDeleteNote: (String) -> Unit,
+    onOpenHiddenSpace: () -> Unit,
     onBackToApps: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalGlassPalette.current
     val frostOpacity = LocalFrostOpacity.current
     val motion = LocalMotionConfig.current
+    val context = LocalContext.current
+    val view = LocalView.current
     val focusManager = LocalFocusManager.current
     val cardOpacity = (frostOpacity + 0.48f).coerceAtMost(0.90f)
 
@@ -179,12 +189,23 @@ fun NotesTasksPanel(
             verticalArrangement = Arrangement.spacedBy(14.dp),
             contentPadding = PaddingValues(bottom = 110.dp)
         ) {
-            // Seamless top breathing space aligned with the Home screen's clock position — scrolls smoothly up!
+            // Seamless top breathing space aligned with the Home clock — double-tap here reveals Hidden Space!
             item(key = "clock_aligned_spacer") {
-                Spacer(
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(alignedTopOffsetDp.coerceAtLeast(12.dp))
+                        .height(alignedTopOffsetDp.coerceAtLeast(72.dp))
+                        .pointerInput(hapticStrength) {
+                            detectTapGestures(
+                                onTap = {
+                                    if (activeFocus != NotesTasksFocus.NONE) exitFocusMode()
+                                },
+                                onDoubleTap = {
+                                    triggerLauncherHaptic(context, view, hapticStrength, isHeavy = true)
+                                    onOpenHiddenSpace()
+                                }
+                            )
+                        }
                 )
             }
 

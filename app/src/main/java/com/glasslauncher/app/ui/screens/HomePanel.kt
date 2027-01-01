@@ -13,6 +13,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -44,6 +45,7 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Wallpaper
@@ -123,6 +125,7 @@ fun HomePanel(
     onClockTopMeasured: (Float) -> Unit,
     onOpenThemeGallery: () -> Unit,
     onOpenCustomize: () -> Unit,
+    onOpenHiddenSpace: () -> Unit,
     onOpenTopOptions: () -> Unit,
     onOpenSearch: () -> Unit,
     onPickWallpaper: () -> Unit,
@@ -184,14 +187,44 @@ fun HomePanel(
             QuickActionType.SEARCH -> onOpenSearch()
             QuickActionType.THEME_STUDIO -> onOpenThemeGallery()
             QuickActionType.CUSTOMIZE -> onOpenCustomize()
+            QuickActionType.HIDDEN_APPS -> onOpenHiddenSpace()
             QuickActionType.NONE -> Unit
         }
     }
 
-    // Customizable swipe-down-from-top gesture
+    fun fireSwipeDownAction() {
+        triggerLauncherHaptic(context, view, settings.hapticStrength)
+        when (settings.swipeDownAction) {
+            SwipeDownAction.OPEN_SEARCH -> onOpenSearch()
+            SwipeDownAction.NOTIFICATION_SHADE -> expandAndroidNotificationShade(context)
+        }
+    }
+
+    // Rock-solid Swipe-Down from Top detector (handles onPreScroll BEFORE overscroll consumes it!)
     var pullDownDistance by remember { mutableFloatStateOf(0f) }
+    var lastSwipeDownMs by remember { mutableStateOf(0L) }
     val swipeDownConnection = remember(listState, settings.swipeDownAction, settings.hapticStrength) {
         object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput &&
+                    listState.firstVisibleItemIndex == 0 &&
+                    listState.firstVisibleItemScrollOffset == 0 &&
+                    available.y > 0f
+                ) {
+                    pullDownDistance += available.y
+                    val now = System.currentTimeMillis()
+                    if (pullDownDistance > 72f && now - lastSwipeDownMs > 450L) {
+                        pullDownDistance = 0f
+                        lastSwipeDownMs = now
+                        fireSwipeDownAction()
+                        return Offset(0f, available.y)
+                    }
+                } else if (available.y < 0f) {
+                    pullDownDistance = 0f
+                }
+                return Offset.Zero
+            }
+
             override fun onPostScroll(
                 consumed: Offset,
                 available: Offset,
@@ -203,13 +236,11 @@ fun HomePanel(
                     available.y > 0f
                 ) {
                     pullDownDistance += available.y
-                    if (pullDownDistance > 100f) {
+                    val now = System.currentTimeMillis()
+                    if (pullDownDistance > 72f && now - lastSwipeDownMs > 450L) {
                         pullDownDistance = 0f
-                        triggerLauncherHaptic(context, view, settings.hapticStrength)
-                        when (settings.swipeDownAction) {
-                            SwipeDownAction.OPEN_SEARCH -> onOpenSearch()
-                            SwipeDownAction.NOTIFICATION_SHADE -> expandAndroidNotificationShade(context)
-                        }
+                        lastSwipeDownMs = now
+                        fireSwipeDownAction()
                     }
                 } else if (available.y < 0f) {
                     pullDownDistance = 0f
@@ -218,6 +249,16 @@ fun HomePanel(
             }
 
             override suspend fun onPreFling(available: Velocity): Velocity {
+                if (listState.firstVisibleItemIndex == 0 &&
+                    listState.firstVisibleItemScrollOffset == 0 &&
+                    available.y > 900f
+                ) {
+                    val now = System.currentTimeMillis()
+                    if (now - lastSwipeDownMs > 450L) {
+                        lastSwipeDownMs = now
+                        fireSwipeDownAction()
+                    }
+                }
                 pullDownDistance = 0f
                 return Velocity.Zero
             }
@@ -346,25 +387,26 @@ fun HomePanel(
                 },
             contentPadding = PaddingValues(bottom = 88.dp)
         ) {
-            // 1. INTERACTIVE TOP BREATHING SPACE (Tap & Hold for Home Options, Tap Shortcuts, Double-Tap)
+            // 1. INTERACTIVE TOP BREATHING SPACE (Tap & Hold for Home Options, Double-Tap for Action)
             item(key = "clock_zone") {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(topZoneHeight)
-                        .combinedClickable(
-                            onClick = {},
-                            onLongClick = {
-                                triggerLauncherHaptic(context, view, settings.hapticStrength, isHeavy = true)
-                                onOpenTopOptions()
-                            },
-                            onDoubleClick = {
-                                if (settings.doubleTapAction != QuickActionType.NONE) {
-                                    triggerLauncherHaptic(context, view, settings.hapticStrength)
-                                    runQuickAction(settings.doubleTapAction)
+                        .pointerInput(settings.doubleTapAction, settings.hapticStrength) {
+                            detectTapGestures(
+                                onLongPress = {
+                                    triggerLauncherHaptic(context, view, settings.hapticStrength, isHeavy = true)
+                                    onOpenTopOptions()
+                                },
+                                onDoubleTap = {
+                                    if (settings.doubleTapAction != QuickActionType.NONE) {
+                                        triggerLauncherHaptic(context, view, settings.hapticStrength, isHeavy = true)
+                                        runQuickAction(settings.doubleTapAction)
+                                    }
                                 }
-                            }
-                        )
+                            )
+                        }
                         .padding(horizontal = 24.dp)
                 ) {
                     // Top-corner minimalist Sparkle button (tap = Theme Studio, hold = Settings)
@@ -720,6 +762,7 @@ fun HomePanel(
                 QuickActionType.SEARCH -> Icons.Outlined.Search
                 QuickActionType.THEME_STUDIO -> Icons.Outlined.AutoAwesome
                 QuickActionType.CUSTOMIZE -> Icons.Outlined.Tune
+                QuickActionType.HIDDEN_APPS -> Icons.Outlined.Lock
                 QuickActionType.NONE -> Icons.Outlined.Search
             }
             Box(

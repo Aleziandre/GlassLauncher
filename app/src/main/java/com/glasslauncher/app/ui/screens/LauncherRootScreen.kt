@@ -43,6 +43,7 @@ import com.glasslauncher.app.data.AppShortcutItem
 import com.glasslauncher.app.data.InstalledApp
 import com.glasslauncher.app.ui.components.AppContextDialog
 import com.glasslauncher.app.ui.components.FrostSettingsPopover
+import com.glasslauncher.app.ui.components.HiddenSpaceDialog
 import com.glasslauncher.app.ui.components.SearchOverlay
 import com.glasslauncher.app.ui.components.SettingsCategory
 import com.glasslauncher.app.ui.components.ThemedAppIcon
@@ -104,6 +105,7 @@ fun LauncherRootScreen(
     var showCustomizeStudio by remember { mutableStateOf(false) }
     var settingsStartCategory by remember { mutableStateOf(SettingsCategory.APPEARANCE) }
     var showTopAreaOptions by remember { mutableStateOf(false) }
+    var showHiddenSpace by remember { mutableStateOf(false) }
     var showWidgetPicker by remember { mutableStateOf(false) }
     var showSearchOverlay by remember { mutableStateOf(false) }
     var selectedContextApp by remember { mutableStateOf<InstalledApp?>(null) }
@@ -145,6 +147,7 @@ fun LauncherRootScreen(
         showThemeStudio = false
         showCustomizeStudio = false
         showTopAreaOptions = false
+        showHiddenSpace = false
         showWidgetPicker = false
         showSearchOverlay = false
         selectedContextApp = null
@@ -152,6 +155,7 @@ fun LauncherRootScreen(
             "HOME" -> pagerState.animateScrollToPage(1)
             "WIDGETS" -> pagerState.animateScrollToPage(0)
             "NOTES" -> pagerState.animateScrollToPage(2)
+            "HIDDEN" -> showHiddenSpace = true
             "SEARCH" -> {
                 pagerState.scrollToPage(1)
                 showSearchOverlay = true
@@ -181,7 +185,7 @@ fun LauncherRootScreen(
     }
 
     val isOverlayOpen = showThemeStudio || showCustomizeStudio || showTopAreaOptions ||
-        showWidgetPicker || showSearchOverlay || selectedContextApp != null
+        showHiddenSpace || showWidgetPicker || showSearchOverlay || selectedContextApp != null
 
     val backgroundAlpha by animateFloatAsState(
         targetValue = if (isOverlayOpen) 0f else 1f,
@@ -197,6 +201,7 @@ fun LauncherRootScreen(
     BackHandler(enabled = true) {
         when {
             selectedContextApp != null -> selectedContextApp = null
+            showHiddenSpace -> showHiddenSpace = false
             showWidgetPicker -> showWidgetPicker = false
             showTopAreaOptions -> showTopAreaOptions = false
             showSearchOverlay -> showSearchOverlay = false
@@ -317,6 +322,7 @@ fun LauncherRootScreen(
                                 settingsStartCategory = SettingsCategory.APPEARANCE
                                 showCustomizeStudio = true
                             },
+                            onOpenHiddenSpace = { showHiddenSpace = true },
                             onOpenTopOptions = { showTopAreaOptions = true },
                             onOpenSearch = { showSearchOverlay = true },
                             onPickWallpaper = onPickWallpaperImage,
@@ -343,12 +349,14 @@ fun LauncherRootScreen(
                             tasks = settings.tasks,
                             notes = settings.notes,
                             alignedTopOffsetDp = alignedNotesTopDp,
+                            hapticStrength = settings.hapticStrength,
                             onAddTask = viewModel::addTask,
                             onToggleTask = viewModel::toggleTask,
                             onDeleteTask = viewModel::deleteTask,
                             onAddNote = viewModel::addNote,
                             onUpdateNote = viewModel::updateNote,
                             onDeleteNote = viewModel::deleteNote,
+                            onOpenHiddenSpace = { showHiddenSpace = true },
                             onBackToApps = { scope.launch { pagerState.animateScrollToPage(1) } },
                             modifier = pageModifier
                         )
@@ -404,6 +412,22 @@ fun LauncherRootScreen(
                     )
                 }
 
+                // Private Hidden Space Vault
+                AnimatedVisibility(
+                    visible = showHiddenSpace,
+                    enter = motionConfig.overlayEnter(0.93f),
+                    exit = motionConfig.overlayExit(0.95f)
+                ) {
+                    HiddenSpaceDialog(
+                        hiddenApps = uiState.hiddenApps,
+                        visibleApps = uiState.visibleApps,
+                        iconStyle = settings.iconStyle,
+                        onLaunchApp = { app -> launchAppWithOrigin(app, null) },
+                        onToggleHidden = viewModel::toggleHidden,
+                        onDismiss = { showHiddenSpace = false }
+                    )
+                }
+
                 // Top-Area Press & Hold Home Options Sheet
                 AnimatedVisibility(
                     visible = showTopAreaOptions,
@@ -413,11 +437,13 @@ fun LauncherRootScreen(
                     TopAreaOptionsDialog(
                         floatingBubbleEnabled = settings.floatingBubbleEnabled,
                         hasCustomWallpaper = !settings.customWallpaperPath.isNullOrBlank(),
+                        hiddenAppCount = uiState.hiddenApps.size,
                         onDismiss = { showTopAreaOptions = false },
                         onPickWallpaperImage = onPickWallpaperImage,
                         onOpenSystemWallpaperPicker = onOpenSystemWallpaperPicker,
                         onClearCustomWallpaper = onClearCustomWallpaper,
                         onOpenThemeStudio = { showThemeStudio = true },
+                        onOpenHiddenSpace = { showHiddenSpace = true },
                         onOpenSettings = {
                             settingsStartCategory = SettingsCategory.APPEARANCE
                             showCustomizeStudio = true
@@ -491,6 +517,10 @@ fun LauncherRootScreen(
                         initialCategory = settingsStartCategory,
                         onDismiss = { showCustomizeStudio = false },
                         onOpenThemeGallery = { showThemeStudio = true },
+                        onOpenHiddenSpace = {
+                            showCustomizeStudio = false
+                            showHiddenSpace = true
+                        },
                         onPickWallpaperImage = onPickWallpaperImage,
                         onOpenSystemWallpaperPicker = onOpenSystemWallpaperPicker,
                         onClearCustomWallpaper = onClearCustomWallpaper,

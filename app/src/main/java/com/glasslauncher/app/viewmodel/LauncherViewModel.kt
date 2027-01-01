@@ -450,7 +450,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     fun addDialShortcut(item: com.glasslauncher.app.data.DialShortcutItem) {
         viewModelScope.launch {
             preferences.update { current ->
-                if (current.dialShortcuts.size >= 6) return@update current
+                if (current.dialShortcuts.size >= 10) return@update current
                 current.copy(dialShortcuts = current.dialShortcuts + item)
             }
         }

@@ -12,8 +12,11 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -32,6 +35,7 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.FileUpload
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Schedule
@@ -60,6 +64,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -83,6 +88,7 @@ import com.glasslauncher.app.data.UpdateCheckResult
 import com.glasslauncher.app.data.UpdateChecker
 import com.glasslauncher.app.ui.theme.GlassSurface
 import com.glasslauncher.app.ui.theme.LocalGlassPalette
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.UUID
 import kotlin.math.roundToInt
@@ -115,6 +121,7 @@ fun FrostSettingsPopover(
     initialCategory: SettingsCategory = SettingsCategory.APPEARANCE,
     onDismiss: () -> Unit,
     onOpenThemeGallery: () -> Unit,
+    onOpenHiddenSpace: () -> Unit,
     onPickWallpaperImage: () -> Unit,
     onOpenSystemWallpaperPicker: () -> Unit,
     onClearCustomWallpaper: () -> Unit,
@@ -138,6 +145,8 @@ fun FrostSettingsPopover(
     onImportBackup: () -> Unit
 ) {
     val palette = LocalGlassPalette.current
+    val contentScrollState = rememberScrollState()
+    val scrollScope = rememberCoroutineScope()
     var activeCategory by remember(initialCategory) { mutableStateOf(initialCategory) }
     var newFolderName by remember { mutableStateOf("") }
     var syncStatus by remember { mutableStateOf<String?>(null) }
@@ -145,11 +154,21 @@ fun FrostSettingsPopover(
     var dialPickerTab by remember { mutableStateOf(DialShortcutKind.NAVIGATION) }
     var dialAppQuery by remember { mutableStateOf("") }
 
+    fun scrollFocusedFieldIntoView() {
+        scrollScope.launch {
+            delay(180L)
+            contentScrollState.animateScrollTo(contentScrollState.maxValue)
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .imePadding()
             .clickable(onClick = onDismiss)
-            .padding(horizontal = 16.dp, vertical = 40.dp),
+            .padding(horizontal = 16.dp, vertical = 14.dp),
         contentAlignment = Alignment.Center
     ) {
         GlassSurface(
@@ -230,12 +249,12 @@ fun FrostSettingsPopover(
 
                 HorizontalDivider(color = palette.secondaryTextOnCard.copy(alpha = 0.18f))
 
-                // Active Category Content
+                // Active Category Content (auto-lifts cleanly above IME keyboard!)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f, fill = false)
-                        .verticalScroll(rememberScrollState()),
+                        .verticalScroll(contentScrollState),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     when (activeCategory) {
@@ -660,13 +679,13 @@ fun FrostSettingsPopover(
 
                             HorizontalDivider(color = palette.secondaryTextOnCard.copy(alpha = 0.16f))
 
-                            // Radial Preset Dial Shortcuts Manager
+                            // Radial Preset Dial Shortcuts Manager (up to 10 slots — auto 2-ring arc above 5!)
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                SectionLabel("Preset Dial Shortcuts (${settings.dialShortcuts.size}/6)")
+                                SectionLabel("Preset Dial Shortcuts (${settings.dialShortcuts.size}/10)")
                                 Row(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalAlignment = Alignment.CenterVertically
@@ -695,12 +714,15 @@ fun FrostSettingsPopover(
                                             )
                                         }
                                     }
-                                    if (settings.dialShortcuts.size < 6) {
+                                    if (settings.dialShortcuts.size < 10) {
                                         Box(
                                             modifier = Modifier
                                                 .clip(CircleShape)
                                                 .background(palette.accent)
-                                                .clickable { showAddDialPicker = !showAddDialPicker }
+                                                .clickable {
+                                                    showAddDialPicker = !showAddDialPicker
+                                                    if (showAddDialPicker) scrollFocusedFieldIntoView()
+                                                }
                                                 .padding(horizontal = 10.dp, vertical = 5.dp)
                                         ) {
                                             Row(
@@ -722,6 +744,14 @@ fun FrostSettingsPopover(
                                         }
                                     }
                                 }
+                            }
+
+                            if (settings.dialShortcuts.size > 5) {
+                                Text(
+                                    text = "Dual-ring concentric arc active (${settings.dialShortcuts.size / 2} inner + ${settings.dialShortcuts.size - settings.dialShortcuts.size / 2} outer)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.accent
+                                )
                             }
 
                             // Active Dial Slots (North -> West order)
@@ -791,7 +821,7 @@ fun FrostSettingsPopover(
                             }
 
                             // Expandable 3-Tab Add Shortcut Picker (Navigation | Apps | Quick Tools)
-                            if (showAddDialPicker && settings.dialShortcuts.size < 6) {
+                            if (showAddDialPicker && settings.dialShortcuts.size < 10) {
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -821,6 +851,7 @@ fun FrostSettingsPopover(
                                                 "Home" to "HOME",
                                                 "Widgets" to "WIDGETS",
                                                 "Notes" to "NOTES",
+                                                "Hidden" to "HIDDEN",
                                                 "Search" to "SEARCH",
                                                 "Themes" to "THEMES",
                                                 "Settings" to "SETTINGS"
@@ -851,6 +882,9 @@ fun FrostSettingsPopover(
 
                                         DialShortcutKind.ACTION -> {
                                             val toolOptions = listOf(
+                                                "Recents" to "RECENTS",
+                                                "Gemini" to "GEMINI",
+                                                "Lens" to "LENS",
                                                 "Camera" to "CAMERA",
                                                 "Music" to "PLAY_PAUSE",
                                                 "Controls" to "CONTROLS",
@@ -888,9 +922,22 @@ fun FrostSettingsPopover(
                                                 value = dialAppQuery,
                                                 onValueChange = { dialAppQuery = it },
                                                 placeholder = { Text("Search installed apps...") },
+                                                trailingIcon = if (dialAppQuery.isNotEmpty()) {
+                                                    {
+                                                        IconButton(onClick = { dialAppQuery = "" }) {
+                                                            Icon(
+                                                                imageVector = Icons.Outlined.Close,
+                                                                contentDescription = "Clear search",
+                                                                tint = palette.secondaryTextOnCard
+                                                            )
+                                                        }
+                                                    }
+                                                } else null,
                                                 singleLine = true,
                                                 shape = RoundedCornerShape(12.dp),
-                                                modifier = Modifier.fillMaxWidth()
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .onFocusChanged { if (it.isFocused) scrollFocusedFieldIntoView() }
                                             )
                                             val matching = remember(allApps, dialAppQuery) {
                                                 val q = dialAppQuery.trim().lowercase()
@@ -1026,6 +1073,13 @@ fun FrostSettingsPopover(
                         }
 
                         SettingsCategory.APPS -> {
+                            ActionCard(
+                                icon = Icons.Outlined.Lock,
+                                title = "Open Hidden Space (${hiddenApps.size})",
+                                subtitle = "Launch, hide, or unhide apps · Also double-tap above Notes & Tasks",
+                                onClick = onOpenHiddenSpace
+                            )
+
                             ToggleRow(
                                 label = "Inline notification previews (swipe right to clear)",
                                 checked = settings.showInlineNotifications,
@@ -1080,7 +1134,9 @@ fun FrostSettingsPopover(
                                     placeholder = { Text("Create folder (e.g. Work)...") },
                                     singleLine = true,
                                     shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .onFocusChanged { if (it.isFocused) scrollFocusedFieldIntoView() }
                                 )
                                 IconButton(
                                     onClick = {
