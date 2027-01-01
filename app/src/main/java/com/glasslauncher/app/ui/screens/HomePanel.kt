@@ -11,11 +11,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -37,6 +40,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.BubbleChart
 import androidx.compose.material.icons.outlined.CalendarToday
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Folder
@@ -58,6 +62,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -82,6 +87,7 @@ import androidx.compose.ui.unit.sp
 import com.glasslauncher.app.data.AppAlignment
 import com.glasslauncher.app.data.AppFolder
 import com.glasslauncher.app.data.AppNotificationItem
+import com.glasslauncher.app.data.AppSwipeAction
 import com.glasslauncher.app.data.IconStyleOption
 import com.glasslauncher.app.data.InstalledApp
 import com.glasslauncher.app.data.QuickActionType
@@ -93,11 +99,13 @@ import com.glasslauncher.app.ui.components.MediaControlWidget
 import com.glasslauncher.app.ui.components.ThemedAppIcon
 import com.glasslauncher.app.ui.components.expandAndroidNotificationShade
 import com.glasslauncher.app.ui.components.triggerLauncherHaptic
+import com.glasslauncher.app.ui.theme.GlassSurface
 import com.glasslauncher.app.ui.theme.LocalFrostOpacity
 import com.glasslauncher.app.ui.theme.LocalGlassPalette
 import com.glasslauncher.app.ui.theme.LocalSurfaceEffect
 import com.glasslauncher.app.viewmodel.LauncherUiState
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private sealed class AppListItem {
@@ -105,7 +113,7 @@ private sealed class AppListItem {
     data class AppRow(val app: InstalledApp, val letter: Char) : AppListItem()
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun HomePanel(
     uiState: LauncherUiState,
@@ -121,6 +129,8 @@ fun HomePanel(
     onMediaTogglePlayPause: () -> Unit,
     onMediaNext: () -> Unit,
     onDismissNotification: (String) -> Unit,
+    onToggleFavorite: (String) -> Unit,
+    onOpenAppInfo: (String) -> Unit,
     onLaunchApp: (InstalledApp) -> Unit,
     onLongPressApp: (InstalledApp) -> Unit,
     modifier: Modifier = Modifier
@@ -140,7 +150,30 @@ fun HomePanel(
     )
 
     val expandedFolders = remember { mutableStateMapOf<String, Boolean>() }
+    val expandedNotificationApps = remember { mutableStateMapOf<String, Boolean>() }
     val appByPackage = remember(uiState.allApps) { uiState.allApps.associateBy { it.packageName } }
+
+    fun executeAppSwipeAction(app: InstalledApp, action: AppSwipeAction, hasNotifs: Boolean) {
+        triggerLauncherHaptic(context, view, settings.hapticStrength)
+        when (action) {
+            AppSwipeAction.EXPAND_NOTIFICATION -> {
+                if (hasNotifs) {
+                    val cur = expandedNotificationApps[app.packageName] == true
+                    expandedNotificationApps[app.packageName] = !cur
+                }
+            }
+            AppSwipeAction.DISMISS_NOTIFICATION -> {
+                if (hasNotifs) {
+                    expandedNotificationApps[app.packageName] = false
+                    onDismissNotification(app.packageName)
+                }
+            }
+            AppSwipeAction.OPEN_SHORTCUTS -> onLongPressApp(app)
+            AppSwipeAction.PIN_FAVORITE -> onToggleFavorite(app.packageName)
+            AppSwipeAction.APP_INFO -> onOpenAppInfo(app.packageName)
+            AppSwipeAction.NONE -> Unit
+        }
+    }
 
     fun runQuickAction(action: QuickActionType) {
         when (action) {
@@ -449,16 +482,16 @@ fun HomePanel(
 
                         // Subtle Tap Shortcuts bar inside the top area (Hold top area for full Home Options)
                         if (settings.showTopShortcuts) {
-                            Row(
+                            FlowRow(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(top = 4.dp),
                                 horizontalArrangement = when (settings.clockAlignment) {
-                                    AppAlignment.LEFT -> Arrangement.spacedBy(8.dp, Alignment.Start)
-                                    AppAlignment.CENTER -> Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
-                                    AppAlignment.RIGHT -> Arrangement.spacedBy(8.dp, Alignment.End)
+                                    AppAlignment.LEFT -> Arrangement.spacedBy(7.dp, Alignment.Start)
+                                    AppAlignment.CENTER -> Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally)
+                                    AppAlignment.RIGHT -> Arrangement.spacedBy(7.dp, Alignment.End)
                                 },
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 TopShortcutChip(
                                     icon = Icons.Outlined.Search,
@@ -524,6 +557,7 @@ fun HomePanel(
                 key = { _, app -> "fav_${app.packageName}" }
             ) { _, app ->
                 val notifications = uiState.notificationsByPackage[app.packageName].orEmpty()
+                val isNotifExpanded = expandedNotificationApps[app.packageName] == true && notifications.isNotEmpty()
                 MinimalAppRow(
                     app = app,
                     iconStyle = settings.iconStyle,
@@ -535,12 +569,20 @@ fun HomePanel(
                     alignment = settings.appAlignment,
                     notifications = notifications,
                     showInlinePreview = settings.showInlineNotifications,
+                    isNotificationsExpanded = isNotifExpanded,
+                    swipeRightAction = settings.appSwipeRightAction,
+                    swipeLeftAction = settings.appSwipeLeftAction,
+                    reducedMotion = settings.reducedMotion,
                     containerAlpha = rowContainerAlpha,
                     textShadow = textShadow,
+                    onSwipeRight = { executeAppSwipeAction(app, settings.appSwipeRightAction, notifications.isNotEmpty()) },
+                    onSwipeLeft = { executeAppSwipeAction(app, settings.appSwipeLeftAction, notifications.isNotEmpty()) },
                     onDismissNotification = {
+                        expandedNotificationApps[app.packageName] = false
                         triggerLauncherHaptic(context, view, settings.hapticStrength)
                         onDismissNotification(app.packageName)
                     },
+                    onCloseExpandedNotification = { expandedNotificationApps[app.packageName] = false },
                     onClick = { onLaunchApp(app) },
                     onLongClick = {
                         triggerLauncherHaptic(context, view, settings.hapticStrength, isHeavy = true)
@@ -585,6 +627,7 @@ fun HomePanel(
                     is AppListItem.AppRow -> {
                         val app = item.app
                         val notifications = uiState.notificationsByPackage[app.packageName].orEmpty()
+                        val isNotifExpanded = expandedNotificationApps[app.packageName] == true && notifications.isNotEmpty()
                         MinimalAppRow(
                             app = app,
                             iconStyle = settings.iconStyle,
@@ -596,12 +639,20 @@ fun HomePanel(
                             alignment = settings.appAlignment,
                             notifications = notifications,
                             showInlinePreview = settings.showInlineNotifications,
+                            isNotificationsExpanded = isNotifExpanded,
+                            swipeRightAction = settings.appSwipeRightAction,
+                            swipeLeftAction = settings.appSwipeLeftAction,
+                            reducedMotion = settings.reducedMotion,
                             containerAlpha = rowContainerAlpha,
                             textShadow = textShadow,
+                            onSwipeRight = { executeAppSwipeAction(app, settings.appSwipeRightAction, notifications.isNotEmpty()) },
+                            onSwipeLeft = { executeAppSwipeAction(app, settings.appSwipeLeftAction, notifications.isNotEmpty()) },
                             onDismissNotification = {
+                                expandedNotificationApps[app.packageName] = false
                                 triggerLauncherHaptic(context, view, settings.hapticStrength)
                                 onDismissNotification(app.packageName)
                             },
+                            onCloseExpandedNotification = { expandedNotificationApps[app.packageName] = false },
                             onClick = { onLaunchApp(app) },
                             onLongClick = {
                                 triggerLauncherHaptic(context, view, settings.hapticStrength, isHeavy = true)
@@ -939,14 +990,33 @@ private fun MinimalAppRow(
     alignment: AppAlignment,
     notifications: List<AppNotificationItem>,
     showInlinePreview: Boolean,
+    isNotificationsExpanded: Boolean,
+    swipeRightAction: AppSwipeAction,
+    swipeLeftAction: AppSwipeAction,
+    reducedMotion: Boolean,
     containerAlpha: Float,
     textShadow: Shadow,
+    onSwipeRight: () -> Unit,
+    onSwipeLeft: () -> Unit,
     onDismissNotification: () -> Unit,
+    onCloseExpandedNotification: () -> Unit,
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
     val palette = LocalGlassPalette.current
-    var notifSwipeOffset by remember(app.packageName) { mutableFloatStateOf(0f) }
+    var swipeOffset by remember(app.packageName) { mutableFloatStateOf(0f) }
+
+    val hasNotifs = notifications.isNotEmpty()
+    val canSwipeRight = when (swipeRightAction) {
+        AppSwipeAction.NONE -> false
+        AppSwipeAction.EXPAND_NOTIFICATION, AppSwipeAction.DISMISS_NOTIFICATION -> hasNotifs
+        else -> true
+    }
+    val canSwipeLeft = when (swipeLeftAction) {
+        AppSwipeAction.NONE -> false
+        AppSwipeAction.EXPAND_NOTIFICATION, AppSwipeAction.DISMISS_NOTIFICATION -> hasNotifs
+        else -> true
+    }
 
     val latestPreview = remember(notifications) {
         val first = notifications.firstOrNull() ?: return@remember null
@@ -961,117 +1031,272 @@ private fun MinimalAppRow(
 
     val a11yDescription = buildString {
         append(app.label)
-        if (notifications.isNotEmpty()) {
+        if (hasNotifs) {
             append(", ${notifications.size} notifications")
             if (latestPreview != null) append(", $latestPreview")
         }
     }
 
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(start = startPadding, end = endPadding, top = 2.dp, bottom = 2.dp)
-            .offset { IntOffset(notifSwipeOffset.roundToInt().coerceIn(0, 120), 0) }
-            .clip(RoundedCornerShape(14.dp))
-            .then(
-                if (containerAlpha > 0.01f) {
-                    Modifier.background(palette.sheetBaseTint.copy(alpha = containerAlpha))
-                } else {
-                    Modifier
-                }
-            )
-            .then(
-                if (notifications.isNotEmpty() && showInlinePreview) {
-                    Modifier.pointerInput(app.packageName, notifications.size) {
-                        detectHorizontalDragGestures(
-                            onDragEnd = {
-                                if (notifSwipeOffset > 85f) {
-                                    onDismissNotification()
-                                }
-                                notifSwipeOffset = 0f
-                            },
-                            onDragCancel = { notifSwipeOffset = 0f }
-                        ) { _, dragAmount ->
-                            if (dragAmount > 0f || notifSwipeOffset > 0f) {
-                                notifSwipeOffset = (notifSwipeOffset + dragAmount).coerceAtLeast(0f)
-                            }
-                        }
-                    }
-                } else {
-                    Modifier
-                }
-            )
-            .combinedClickable(
-                onClick = onClick,
-                onLongClick = onLongClick
-            )
-            .padding(horizontal = 10.dp, vertical = rowVerticalPadding)
-            .semantics { contentDescription = a11yDescription },
-        horizontalArrangement = horizontalArrangement,
-        verticalAlignment = Alignment.CenterVertically
+            .clipToBounds()
     ) {
         Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(18.dp),
-            modifier = Modifier.weight(1f, fill = alignment == AppAlignment.LEFT)
-        ) {
-            ThemedAppIcon(
-                drawable = app.icon,
-                contentDescription = null,
-                iconStyle = iconStyle,
-                size = iconSize
-            )
-
-            Column(
-                modifier = Modifier.weight(1f, fill = false),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Text(
-                    text = app.label,
-                    style = MaterialTheme.typography.bodyLarge.copy(
-                        fontSize = (15.5f * labelScale).sp,
-                        shadow = textShadow
-                    ),
-                    color = palette.primaryTextOnSheet,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = when (alignment) {
-                        AppAlignment.LEFT -> TextAlign.Start
-                        AppAlignment.CENTER -> TextAlign.Center
-                        AppAlignment.RIGHT -> TextAlign.End
+            modifier = Modifier
+                .fillMaxWidth()
+                .offset { IntOffset(swipeOffset.roundToInt().coerceIn(-76, 76), 0) }
+                .clip(RoundedCornerShape(14.dp))
+                .then(
+                    if (containerAlpha > 0.01f) {
+                        Modifier.background(palette.sheetBaseTint.copy(alpha = containerAlpha))
+                    } else {
+                        Modifier
                     }
                 )
+                .then(
+                    if (canSwipeRight || canSwipeLeft) {
+                        // Conflict-free directional swipe: ONLY consumes pointer events if THIS row
+                        // has an applicable action in the exact drag direction; otherwise passes straight
+                        // through to HorizontalPager so swiping to Widgets / Notes never fights!
+                        Modifier.pointerInput(app.packageName, canSwipeRight, canSwipeLeft) {
+                            val touchSlop = viewConfiguration.touchSlop
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                var totalX = 0f
+                                var totalY = 0f
+                                var lockedHorizontal = false
+                                var abortedToParent = false
 
-                if (showInlinePreview && latestPreview != null) {
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull() ?: break
+                                    if (!change.pressed) break
+
+                                    val dx = change.position.x - change.previousPosition.x
+                                    val dy = change.position.y - change.previousPosition.y
+                                    totalX += dx
+                                    totalY += dy
+
+                                    if (!lockedHorizontal && !abortedToParent) {
+                                        if (abs(totalY) > touchSlop && abs(totalY) >= abs(totalX)) {
+                                            abortedToParent = true
+                                        } else if (abs(totalX) > touchSlop && abs(totalX) > abs(totalY) * 1.2f) {
+                                            val swipingRight = totalX > 0f
+                                            if ((swipingRight && canSwipeRight) || (!swipingRight && canSwipeLeft)) {
+                                                lockedHorizontal = true
+                                            } else {
+                                                // Let HorizontalPager handle this swipe cleanly!
+                                                abortedToParent = true
+                                            }
+                                        }
+                                    }
+
+                                    if (lockedHorizontal) {
+                                        change.consume()
+                                        swipeOffset = (swipeOffset + dx * 0.65f).coerceIn(
+                                            if (canSwipeLeft) -76f else 0f,
+                                            if (canSwipeRight) 76f else 0f
+                                        )
+                                    }
+                                }
+
+                                if (lockedHorizontal) {
+                                    if (swipeOffset >= 48f && canSwipeRight) {
+                                        onSwipeRight()
+                                    } else if (swipeOffset <= -48f && canSwipeLeft) {
+                                        onSwipeLeft()
+                                    }
+                                }
+                                swipeOffset = 0f
+                            }
+                        }
+                    } else {
+                        Modifier
+                    }
+                )
+                .combinedClickable(
+                    onClick = onClick,
+                    onLongClick = onLongClick
+                )
+                .padding(horizontal = 10.dp, vertical = rowVerticalPadding)
+                .semantics { contentDescription = a11yDescription },
+            horizontalArrangement = horizontalArrangement,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(18.dp),
+                modifier = Modifier.weight(1f, fill = alignment == AppAlignment.LEFT)
+            ) {
+                ThemedAppIcon(
+                    drawable = app.icon,
+                    contentDescription = null,
+                    iconStyle = iconStyle,
+                    size = iconSize
+                )
+
+                Column(
+                    modifier = Modifier.weight(1f, fill = false),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
                     Text(
-                        text = latestPreview,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = (11.5f * labelScale).sp,
+                        text = app.label,
+                        style = MaterialTheme.typography.bodyLarge.copy(
+                            fontSize = (15.5f * labelScale).sp,
                             shadow = textShadow
                         ),
-                        color = palette.secondaryTextOnSheet.copy(alpha = 0.82f),
+                        color = palette.primaryTextOnSheet,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = when (alignment) {
+                            AppAlignment.LEFT -> TextAlign.Start
+                            AppAlignment.CENTER -> TextAlign.Center
+                            AppAlignment.RIGHT -> TextAlign.End
+                        }
+                    )
+
+                    if (showInlinePreview && !isNotificationsExpanded && latestPreview != null) {
+                        Text(
+                            text = latestPreview,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = (11.5f * labelScale).sp,
+                                shadow = textShadow
+                            ),
+                            color = palette.secondaryTextOnSheet.copy(alpha = 0.82f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            if (hasNotifs) {
+                Spacer(modifier = Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(palette.accent)
+                        .border(0.5.dp, palette.borderColor, CircleShape)
+                        .clickable { onSwipeRight() }
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = notifications.size.toString(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.onAccent
                     )
                 }
             }
         }
 
-        if (notifications.isNotEmpty()) {
-            Spacer(modifier = Modifier.width(8.dp))
-            Box(
+        // Inline Expanded Notification Card (triggered by swiping Left → Right on an app with notifications!)
+        AnimatedVisibility(
+            visible = isNotificationsExpanded && hasNotifs,
+            enter = if (reducedMotion) fadeIn() else fadeIn() + expandVertically(),
+            exit = if (reducedMotion) fadeOut() else fadeOut() + shrinkVertically()
+        ) {
+            GlassSurface(
                 modifier = Modifier
-                    .clip(CircleShape)
-                    .background(palette.accent)
-                    .border(0.5.dp, palette.borderColor, CircleShape)
-                    .padding(horizontal = 7.dp, vertical = 2.dp),
-                contentAlignment = Alignment.Center
+                    .fillMaxWidth()
+                    .padding(start = 10.dp, end = 6.dp, top = 4.dp, bottom = 8.dp),
+                shape = RoundedCornerShape(18.dp),
+                baseTint = palette.dialogBaseTint,
+                opacity = 0.90f,
+                cornerRadiusHint = 18.dp
             ) {
-                Text(
-                    text = notifications.size.toString(),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = palette.onAccent
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    notifications.take(4).forEach { notif ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(onClick = onClick)
+                                .padding(vertical = 2.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            if (notif.title.isNotBlank()) {
+                                Text(
+                                    text = notif.title,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = palette.primaryTextOnCard,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (notif.text.isNotBlank()) {
+                                Text(
+                                    text = notif.text,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = palette.secondaryTextOnCard,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(palette.accent)
+                                    .clickable {
+                                        onCloseExpandedNotification()
+                                        onClick()
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = "Open",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.onAccent
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(palette.secondaryTextOnCard.copy(alpha = 0.16f))
+                                    .clickable(onClick = onDismissNotification)
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = "Dismiss",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.primaryTextOnCard
+                                )
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .clickable(onClick = onCloseExpandedNotification),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = "Collapse notification",
+                                tint = palette.secondaryTextOnCard,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
             }
         }
     }

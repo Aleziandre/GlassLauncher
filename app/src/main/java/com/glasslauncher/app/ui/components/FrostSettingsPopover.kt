@@ -543,6 +543,42 @@ fun FrostSettingsPopover(
                                 }
                             }
 
+                            HorizontalDivider(color = palette.secondaryTextOnCard.copy(alpha = 0.16f))
+
+                            SectionLabel("Swipe Left → Right on App Row")
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                com.glasslauncher.app.data.AppSwipeAction.entries.forEach { action ->
+                                    ChoicePill(
+                                        label = action.displayName,
+                                        selected = settings.appSwipeRightAction == action,
+                                        onClick = { onUpdateSettings { it.copy(appSwipeRightAction = action) } }
+                                    )
+                                }
+                            }
+
+                            SectionLabel("Swipe Right → Left on App Row")
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                com.glasslauncher.app.data.AppSwipeAction.entries.forEach { action ->
+                                    ChoicePill(
+                                        label = action.displayName,
+                                        selected = settings.appSwipeLeftAction == action,
+                                        onClick = { onUpdateSettings { it.copy(appSwipeLeftAction = action) } }
+                                    )
+                                }
+                            }
+
+                            Text(
+                                text = "Tip: Notification swipes only trigger on apps with active alerts—swiping anywhere else smoothly switches to Widgets or Notes.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.secondaryTextOnCard
+                            )
+
                             SectionLabel("App List Alignment & Sort")
                             Row(
                                 modifier = Modifier.fillMaxWidth(),

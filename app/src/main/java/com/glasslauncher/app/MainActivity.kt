@@ -133,7 +133,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private val pickWidgetLauncher = registerForActivityResult(
+    private val bindWidgetLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         val widgetId = result.data?.getIntExtra(
@@ -142,16 +142,7 @@ class MainActivity : ComponentActivity() {
         ) ?: pendingWidgetId
 
         if (result.resultCode == Activity.RESULT_OK && widgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
-            val info = appWidgetManager.getAppWidgetInfo(widgetId)
-            if (info?.configure != null) {
-                val configureIntent = Intent(AppWidgetManager.ACTION_APPWIDGET_CONFIGURE).apply {
-                    component = info.configure
-                    putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
-                }
-                configureWidgetLauncher.launch(configureIntent)
-            } else {
-                viewModel.addHostedAppWidgetId(widgetId)
-            }
+            completeWidgetBindOrConfigure(widgetId)
         } else if (widgetId != AppWidgetManager.INVALID_APPWIDGET_ID) {
             appWidgetHost.deleteAppWidgetId(widgetId)
         }
@@ -208,7 +199,7 @@ class MainActivity : ComponentActivity() {
                 hasOverlayPermission = hasOverlayPermission,
                 hasWriteSettingsPermission = hasWriteSettingsPermission,
                 backupStatusMessage = backupStatusMessage,
-                onPickSystemWidget = ::launchWidgetPicker,
+                onBindAndroidWidget = ::bindSelectedAndroidWidget,
                 onRemoveSystemWidget = ::removeHostedWidget,
                 onPickWallpaperImage = { pickWallpaperLauncher.launch("image/*") },
                 onOpenSystemWallpaperPicker = ::openSystemWallpaperPicker,
@@ -347,13 +338,40 @@ class MainActivity : ComponentActivity() {
         startActivity(intent)
     }
 
-    private fun launchWidgetPicker() {
+    private fun bindSelectedAndroidWidget(providerInfo: android.appwidget.AppWidgetProviderInfo) {
         val widgetId = appWidgetHost.allocateAppWidgetId()
         pendingWidgetId = widgetId
-        val pickIntent = Intent(AppWidgetManager.ACTION_APPWIDGET_PICK).apply {
-            putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
+        val bound = runCatching {
+            appWidgetManager.bindAppWidgetIdIfAllowed(widgetId, providerInfo.provider)
+        }.getOrDefault(false)
+
+        if (bound) {
+            completeWidgetBindOrConfigure(widgetId)
+            pendingWidgetId = AppWidgetManager.INVALID_APPWIDGET_ID
+        } else {
+            val bindIntent = Intent(AppWidgetManager.ACTION_APPWIDGET_BIND).apply {
+                putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
+                putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER, providerInfo.provider)
+            }
+            bindWidgetLauncher.launch(bindIntent)
         }
-        pickWidgetLauncher.launch(pickIntent)
+    }
+
+    private fun completeWidgetBindOrConfigure(widgetId: Int) {
+        val info = appWidgetManager.getAppWidgetInfo(widgetId)
+        if (info?.configure != null) {
+            val configureIntent = Intent(AppWidgetManager.ACTION_APPWIDGET_CONFIGURE).apply {
+                component = info.configure
+                putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, widgetId)
+            }
+            runCatching {
+                configureWidgetLauncher.launch(configureIntent)
+            }.onFailure {
+                viewModel.addHostedAppWidgetId(widgetId)
+            }
+        } else {
+            viewModel.addHostedAppWidgetId(widgetId)
+        }
     }
 
     private fun removeHostedWidget(widgetId: Int) {

@@ -168,6 +168,16 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     fun requestUninstall(packageName: String) = appRepository.requestUninstall(packageName)
 
+    fun hasShortcutAccess(): Boolean = appRepository.hasShortcutAccess()
+
+    suspend fun loadAppShortcuts(packageName: String): List<com.glasslauncher.app.data.AppShortcutItem> =
+        appRepository.loadAppShortcuts(packageName)
+
+    fun launchShortcut(shortcut: com.glasslauncher.app.data.AppShortcutItem) =
+        appRepository.launchShortcut(shortcut)
+
+    fun openDefaultHomeSettings() = appRepository.openDefaultHomeSettings()
+
     fun openNotificationSettings() {
         LauncherNotificationService.openNotificationAccessSettings(getApplication())
     }

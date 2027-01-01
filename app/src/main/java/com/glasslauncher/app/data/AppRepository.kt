@@ -35,6 +35,52 @@ class AppRepository(private val context: Context) {
             .sortedBy { it.label.lowercase() }
     }
 
+    fun hasShortcutAccess(): Boolean {
+        return runCatching { launcherApps.hasShortcutHostPermission() }.getOrDefault(false)
+    }
+
+    suspend fun loadAppShortcuts(packageName: String): List<AppShortcutItem> = withContext(Dispatchers.IO) {
+        if (!hasShortcutAccess()) return@withContext emptyList()
+        runCatching {
+            val query = LauncherApps.ShortcutQuery().apply {
+                setPackage(packageName)
+                setQueryFlags(
+                    LauncherApps.ShortcutQuery.FLAG_MATCH_DYNAMIC or
+                        LauncherApps.ShortcutQuery.FLAG_MATCH_MANIFEST or
+                        LauncherApps.ShortcutQuery.FLAG_MATCH_PINNED
+                )
+            }
+            val densityDpi = context.resources.displayMetrics.densityDpi
+            val shortcuts = launcherApps.getShortcuts(query, Process.myUserHandle()).orEmpty()
+            shortcuts
+                .filter { it.isEnabled }
+                .sortedWith(compareByDescending<android.content.pm.ShortcutInfo> { it.isDeclaredInManifest }.thenBy { it.rank })
+                .take(6)
+                .map { info ->
+                    val label = info.shortLabel?.toString()?.trim()
+                        ?.ifEmpty { info.longLabel?.toString()?.trim() }
+                        .orEmpty()
+                        .ifEmpty { info.id }
+                    val icon = runCatching {
+                        launcherApps.getShortcutIconDrawable(info, densityDpi)
+                    }.getOrNull()
+                    AppShortcutItem(
+                        id = info.id,
+                        packageName = info.`package`,
+                        label = label,
+                        icon = icon,
+                        shortcutInfo = info
+                    )
+                }
+        }.getOrDefault(emptyList())
+    }
+
+    fun launchShortcut(shortcut: AppShortcutItem) {
+        runCatching {
+            launcherApps.startShortcut(shortcut.shortcutInfo, null, null)
+        }
+    }
+
     fun launchApp(app: InstalledApp) {
         val component = ComponentName(app.packageName, app.activityName)
         runCatching {
@@ -62,5 +108,12 @@ class AppRepository(private val context: Context) {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
+    }
+
+    fun openDefaultHomeSettings() {
+        val intent = Intent(Settings.ACTION_HOME_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(intent) }
     }
 }

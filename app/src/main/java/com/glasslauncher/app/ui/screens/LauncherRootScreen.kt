@@ -2,6 +2,7 @@ package com.glasslauncher.app.ui.screens
 
 import android.appwidget.AppWidgetHost
 import android.appwidget.AppWidgetManager
+import android.appwidget.AppWidgetProviderInfo
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -18,6 +19,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -26,13 +29,18 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
+import com.glasslauncher.app.data.AppShortcutItem
 import com.glasslauncher.app.data.InstalledApp
 import com.glasslauncher.app.ui.components.AppContextDialog
 import com.glasslauncher.app.ui.components.FrostSettingsPopover
 import com.glasslauncher.app.ui.components.SearchOverlay
 import com.glasslauncher.app.ui.components.SettingsCategory
+import com.glasslauncher.app.ui.components.ThemedWidgetPickerDialog
 import com.glasslauncher.app.ui.components.TopAreaOptionsDialog
 import com.glasslauncher.app.ui.theme.GlassLauncherTheme
+import com.glasslauncher.app.ui.theme.LocalGlassPalette
 import com.glasslauncher.app.ui.theme.ThemeBackdrop
 import com.glasslauncher.app.viewmodel.LauncherViewModel
 import kotlinx.coroutines.launch
@@ -46,7 +54,7 @@ fun LauncherRootScreen(
     hasOverlayPermission: Boolean,
     hasWriteSettingsPermission: Boolean,
     backupStatusMessage: String?,
-    onPickSystemWidget: () -> Unit,
+    onBindAndroidWidget: (AppWidgetProviderInfo) -> Unit,
     onRemoveSystemWidget: (Int) -> Unit,
     onPickWallpaperImage: () -> Unit,
     onOpenSystemWallpaperPicker: () -> Unit,
@@ -71,15 +79,30 @@ fun LauncherRootScreen(
     var showCustomizeStudio by remember { mutableStateOf(false) }
     var settingsStartCategory by remember { mutableStateOf(SettingsCategory.APPEARANCE) }
     var showTopAreaOptions by remember { mutableStateOf(false) }
+    var showWidgetPicker by remember { mutableStateOf(false) }
     var showSearchOverlay by remember { mutableStateOf(false) }
     var selectedContextApp by remember { mutableStateOf<InstalledApp?>(null) }
     var lastContextApp by remember { mutableStateOf<InstalledApp?>(null) }
+    var contextAppShortcuts by remember { mutableStateOf<List<AppShortcutItem>>(emptyList()) }
+    var hasShortcutAccess by remember { mutableStateOf(viewModel.hasShortcutAccess()) }
+
     if (selectedContextApp != null) {
         lastContextApp = selectedContextApp
     }
 
+    // Load real Android App Shortcuts dynamically whenever an app is long-pressed
+    LaunchedEffect(selectedContextApp) {
+        val target = selectedContextApp
+        hasShortcutAccess = viewModel.hasShortcutAccess()
+        contextAppShortcuts = if (target != null) {
+            viewModel.loadAppShortcuts(target.packageName)
+        } else {
+            emptyList()
+        }
+    }
+
     val isOverlayOpen = showThemeStudio || showCustomizeStudio || showTopAreaOptions ||
-        showSearchOverlay || selectedContextApp != null
+        showWidgetPicker || showSearchOverlay || selectedContextApp != null
     val fadeDur = if (reducedMotion) 60 else 250
 
     val backgroundAlpha by animateFloatAsState(
@@ -96,6 +119,7 @@ fun LauncherRootScreen(
     BackHandler(enabled = true) {
         when {
             selectedContextApp != null -> selectedContextApp = null
+            showWidgetPicker -> showWidgetPicker = false
             showTopAreaOptions -> showTopAreaOptions = false
             showSearchOverlay -> showSearchOverlay = false
             showCustomizeStudio -> showCustomizeStudio = false
@@ -110,12 +134,11 @@ fun LauncherRootScreen(
         surfaceEffect = settings.surfaceEffect,
         fontStyle = settings.fontStyle
     ) {
-        // Keep Android status bar & nav bar icons crisp for both dark and light themes
-        val view = androidx.compose.ui.platform.LocalView.current
-        val palette = com.glasslauncher.app.ui.theme.LocalGlassPalette.current
-        androidx.compose.runtime.SideEffect {
+        val view = LocalView.current
+        val palette = LocalGlassPalette.current
+        SideEffect {
             val window = (view.context as? android.app.Activity)?.window ?: return@SideEffect
-            val controller = androidx.core.view.WindowCompat.getInsetsController(window, view)
+            val controller = WindowCompat.getInsetsController(window, view)
             controller.isAppearanceLightStatusBars = !palette.isDark
             controller.isAppearanceLightNavigationBars = !palette.isDark
         }
@@ -163,7 +186,7 @@ fun LauncherRootScreen(
                         appWidgetHost = appWidgetHost,
                         appWidgetManager = appWidgetManager,
                         onToggleBuiltInWidget = viewModel::toggleBuiltInWidget,
-                        onPickSystemWidget = onPickSystemWidget,
+                        onPickSystemWidget = { showWidgetPicker = true },
                         onRemoveSystemWidget = onRemoveSystemWidget,
                         onMoveOrResizeWidget = viewModel::updateWidgetPlacement,
                         onMediaPrev = viewModel::mediaSkipPrevious,
@@ -199,6 +222,8 @@ fun LauncherRootScreen(
                         onMediaTogglePlayPause = viewModel::mediaTogglePlayPause,
                         onMediaNext = viewModel::mediaSkipNext,
                         onDismissNotification = viewModel::dismissNotifications,
+                        onToggleFavorite = viewModel::toggleFavorite,
+                        onOpenAppInfo = viewModel::openAppInfo,
                         onLaunchApp = viewModel::launchApp,
                         onLongPressApp = { app -> selectedContextApp = app },
                         modifier = pageModifier
@@ -217,6 +242,21 @@ fun LauncherRootScreen(
                         modifier = pageModifier
                     )
                 }
+            }
+
+            // Custom Searchable, Theme-Matched Widget Picker Sheet
+            AnimatedVisibility(
+                visible = showWidgetPicker,
+                enter = if (reducedMotion) fadeIn(tween(80)) else fadeIn(tween(220)) + scaleIn(tween(260, easing = FastOutSlowInEasing), initialScale = 0.93f),
+                exit = if (reducedMotion) fadeOut(tween(80)) else fadeOut(tween(160)) + scaleOut(tween(180), targetScale = 0.95f)
+            ) {
+                ThemedWidgetPickerDialog(
+                    appWidgetManager = appWidgetManager,
+                    enabledBuiltInWidgets = settings.enabledBuiltInWidgets,
+                    onToggleBuiltInWidget = viewModel::toggleBuiltInWidget,
+                    onSelectAndroidWidget = onBindAndroidWidget,
+                    onDismiss = { showWidgetPicker = false }
+                )
             }
 
             // Top-Area Press & Hold Home Options Sheet
@@ -325,7 +365,7 @@ fun LauncherRootScreen(
                 )
             }
 
-            // Long-Press App Options + Rename + Folders + Live Notifications
+            // Long-Press App Options + Real Android App Shortcuts + Rename + Folders + Live Notifications
             AnimatedVisibility(
                 visible = selectedContextApp != null,
                 enter = if (reducedMotion) fadeIn(tween(80)) else fadeIn(tween(200)) + slideInVertically(tween(240, easing = FastOutSlowInEasing)) { it / 4 },
@@ -338,10 +378,14 @@ fun LauncherRootScreen(
                         app = app,
                         isFavorite = isFavorite,
                         folders = settings.folders,
+                        shortcuts = contextAppShortcuts,
+                        hasShortcutAccess = hasShortcutAccess,
                         notifications = notifications,
                         hasNotificationAccess = uiState.hasNotificationAccess,
                         onDismiss = { selectedContextApp = null },
                         onOpenApp = { viewModel.launchApp(app) },
+                        onLaunchShortcut = viewModel::launchShortcut,
+                        onOpenDefaultHomeSettings = viewModel::openDefaultHomeSettings,
                         onToggleFavorite = { viewModel.toggleFavorite(app.packageName) },
                         onRenameApp = { newName -> viewModel.renameApp(app.packageName, newName) },
                         onToggleInFolder = { folderId -> viewModel.toggleAppInFolder(folderId, app.packageName) },

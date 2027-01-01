@@ -110,6 +110,24 @@ enum class QuickActionType(val displayName: String) {
     NONE("Hidden")
 }
 
+data class AppShortcutItem(
+    val id: String,
+    val packageName: String,
+    val label: String,
+    val icon: Drawable? = null,
+    val shortcutInfo: android.content.pm.ShortcutInfo
+)
+
+@Serializable
+enum class AppSwipeAction(val displayName: String) {
+    EXPAND_NOTIFICATION("Expand Notification"),
+    DISMISS_NOTIFICATION("Dismiss Notification"),
+    OPEN_SHORTCUTS("App Shortcuts & Menu"),
+    PIN_FAVORITE("Pin / Unpin Favorite"),
+    APP_INFO("App Info"),
+    NONE("Off (Swipe Page)")
+}
+
 @Serializable
 enum class SwipeDownAction(val displayName: String) {
     OPEN_SEARCH("Open Search"),
@@ -207,6 +225,8 @@ data class LauncherSettings(
     val bottomQuickAction: QuickActionType = QuickActionType.SEARCH,
     val swipeDownAction: SwipeDownAction = SwipeDownAction.OPEN_SEARCH,
     val doubleTapAction: QuickActionType = QuickActionType.THEME_STUDIO,
+    val appSwipeRightAction: AppSwipeAction = AppSwipeAction.EXPAND_NOTIFICATION,
+    val appSwipeLeftAction: AppSwipeAction = AppSwipeAction.NONE,
     val contrastProtection: Boolean = false,
     val reducedMotion: Boolean = false,
     val hapticStrength: HapticStrength = HapticStrength.CRISP,

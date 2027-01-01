@@ -58,10 +58,14 @@ fun AppContextDialog(
     app: InstalledApp,
     isFavorite: Boolean,
     folders: List<AppFolder>,
+    shortcuts: List<com.glasslauncher.app.data.AppShortcutItem>,
+    hasShortcutAccess: Boolean,
     notifications: List<AppNotificationItem>,
     hasNotificationAccess: Boolean,
     onDismiss: () -> Unit,
     onOpenApp: () -> Unit,
+    onLaunchShortcut: (com.glasslauncher.app.data.AppShortcutItem) -> Unit,
+    onOpenDefaultHomeSettings: () -> Unit,
     onToggleFavorite: () -> Unit,
     onRenameApp: (String) -> Unit,
     onToggleInFolder: (folderId: String) -> Unit,
@@ -147,6 +151,82 @@ fun AppContextDialog(
                             imageVector = Icons.Outlined.Close,
                             contentDescription = "Close app options",
                             tint = palette.primaryTextOnCard
+                        )
+                    }
+                }
+
+                // Real Android App Shortcuts (Camera selfie/video, Messages chats, YouTube search, etc.)
+                if (shortcuts.isNotEmpty()) {
+                    HorizontalDivider(color = palette.secondaryTextOnCard.copy(alpha = 0.2f))
+                    Text(
+                        text = "SHORTCUTS",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.secondaryTextOnCard,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(palette.accent.copy(alpha = 0.08f))
+                            .padding(vertical = 4.dp, horizontal = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        shortcuts.forEach { shortcut ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        onDismiss()
+                                        onLaunchShortcut(shortcut)
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                if (shortcut.icon != null) {
+                                    ThemedAppIcon(
+                                        drawable = shortcut.icon,
+                                        contentDescription = null,
+                                        iconStyle = com.glasslauncher.app.data.IconStyleOption.ORIGINAL_COLOR,
+                                        size = 24.dp
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Info,
+                                        contentDescription = null,
+                                        tint = palette.accent,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                Text(
+                                    text = shortcut.label,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = palette.primaryTextOnCard,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                } else if (!hasShortcutAccess) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(palette.accent.copy(alpha = 0.09f))
+                            .clickable {
+                                onDismiss()
+                                onOpenDefaultHomeSettings()
+                            }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Set GlassLauncher as default Home to unlock app shortcuts",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.accent
                         )
                     }
                 }

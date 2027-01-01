@@ -173,6 +173,20 @@ fun WidgetsPanel(
             .fillMaxSize()
             .statusBarsPadding()
             .navigationBarsPadding()
+            .combinedClickable(
+                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                indication = null,
+                onClick = {
+                    if (isEditing && selectedWidgetKey != null) {
+                        selectedWidgetKey = null
+                    }
+                },
+                onLongClick = {
+                    triggerLauncherHaptic(context, view, settings.hapticStrength, isHeavy = true)
+                    isEditing = !isEditing
+                    if (!isEditing) selectedWidgetKey = null
+                }
+            )
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -197,6 +211,32 @@ fun WidgetsPanel(
                 Box(
                     modifier = Modifier
                         .clip(CircleShape)
+                        .background(ink.copy(alpha = 0.12f))
+                        .border(0.75.dp, ink.copy(alpha = 0.28f), CircleShape)
+                        .clickable(onClick = onPickSystemWidget)
+                        .padding(horizontal = 11.dp, vertical = 7.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Add,
+                            contentDescription = "Search and add widget",
+                            tint = ink,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = "Add",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ink
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
                         .background(if (isEditing) palette.accent else ink.copy(alpha = 0.12f))
                         .border(0.75.dp, ink.copy(alpha = 0.28f), CircleShape)
                         .clickable {
@@ -216,7 +256,7 @@ fun WidgetsPanel(
                             modifier = Modifier.size(14.dp)
                         )
                         Text(
-                            text = if (isEditing) "Done" else "Edit Grid",
+                            text = if (isEditing) "Done" else "Edit",
                             style = MaterialTheme.typography.labelSmall,
                             color = if (isEditing) palette.onAccent else ink
                         )
@@ -229,7 +269,7 @@ fun WidgetsPanel(
                         .background(ink.copy(alpha = 0.10f))
                         .border(0.75.dp, ink.copy(alpha = 0.22f), CircleShape)
                         .clickable(onClick = onBackToApps)
-                        .padding(horizontal = 11.dp, vertical = 7.dp)
+                        .padding(horizontal = 10.dp, vertical = 7.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -368,7 +408,7 @@ fun WidgetsPanel(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "Add Android App Widget",
+                            text = "Search & Add Widget",
                             style = MaterialTheme.typography.labelLarge,
                             color = palette.primaryTextOnCard
                         )
@@ -401,6 +441,20 @@ fun WidgetsPanel(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(canvasHeightDp)
+                    .combinedClickable(
+                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                        indication = null,
+                        onClick = {
+                            if (isEditing && selectedWidgetKey != null) {
+                                selectedWidgetKey = null
+                            }
+                        },
+                        onLongClick = {
+                            triggerLauncherHaptic(context, view, settings.hapticStrength, isHeavy = true)
+                            isEditing = !isEditing
+                            if (!isEditing) selectedWidgetKey = null
+                        }
+                    )
             ) {
                 if (isEditing) {
                     Canvas(modifier = Modifier.fillMaxSize()) {
