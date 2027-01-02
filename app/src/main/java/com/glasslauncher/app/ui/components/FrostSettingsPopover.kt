@@ -70,9 +70,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.glasslauncher.app.BuildConfig
 import com.glasslauncher.app.data.AppAlignment
-import com.glasslauncher.app.data.AppBubbleStyle
 import com.glasslauncher.app.data.AppSortOrder
-import com.glasslauncher.app.data.BubbleWindowLaunchMode
 import com.glasslauncher.app.data.ClockStyle
 import com.glasslauncher.app.data.DialShortcutItem
 import com.glasslauncher.app.data.DialShortcutKind
@@ -683,78 +681,60 @@ fun FrostSettingsPopover(
 
                             HorizontalDivider(color = palette.secondaryTextOnCard.copy(alpha = 0.16f))
 
-                            // Native Android-style App Bubbles (Underlying App Remains Visible)
-                            SectionLabel("Native App Bubbles (Background App Visible)")
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                AppBubbleStyle.entries.forEach { style ->
-                                    ChoicePill(
-                                        label = style.displayName,
-                                        selected = settings.appBubbleStyle == style,
-                                        onClick = { onUpdateSettings { it.copy(appBubbleStyle = style) } },
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-                            }
+                            // Free-Floating App Bubbles (Leave floating anywhere like the shortcut bubble!)
+                            SectionLabel("Floating App Bubbles")
                             Text(
-                                text = settings.appBubbleStyle.subtitle,
+                                text = "Pin apps from Home or Recent Apps as free-floating bubbles. Tap a bubble to jump straight back to that open app, press & hold for shortcuts & alerts, or drag to the bottom ✕ to remove.",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = palette.secondaryTextOnCard
                             )
 
-                            SectionLabel("Bubble Window Launch Mode")
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                BubbleWindowLaunchMode.entries.forEach { mode ->
-                                    ChoicePill(
-                                        label = mode.displayName,
-                                        selected = settings.bubbleWindowLaunchMode == mode,
-                                        onClick = { onUpdateSettings { it.copy(bubbleWindowLaunchMode = mode) } }
-                                    )
-                                }
-                            }
-                            Text(
-                                text = settings.bubbleWindowLaunchMode.subtitle,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = palette.secondaryTextOnCard
+                            ToggleRow(
+                                label = "Snap floating app bubbles to screen edges",
+                                checked = settings.snapAppBubblesToEdge,
+                                onCheckedChange = { v -> onUpdateSettings { it.copy(snapAppBubblesToEdge = v) } }
                             )
 
-                            val bubbleContext = LocalContext.current
-                            val freeformEnabled = remember {
-                                bubbleContext.packageManager.hasSystemFeature(
-                                    android.content.pm.PackageManager.FEATURE_FREEFORM_WINDOW_MANAGEMENT
-                                ) || runCatching {
-                                    android.provider.Settings.Global.getInt(
-                                        bubbleContext.contentResolver,
-                                        "enable_freeform_support",
-                                        0
-                                    ) == 1
-                                }.getOrDefault(false)
-                            }
-                            PermissionStatusRow(
-                                title = "Freeform Pop-Up Windows",
-                                subtitle = if (freeformEnabled) {
-                                    "Freeform Pop-Up Active · Underlying app stays visible"
-                                } else {
-                                    "Enable Freeform Windows in Developer Options"
-                                },
-                                granted = freeformEnabled,
-                                onClick = {
-                                    val devIntent = android.content.Intent(
-                                        android.provider.Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS
-                                    ).apply { addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK) }
-                                    runCatching { bubbleContext.startActivity(devIntent) }.onFailure {
-                                        val fallback = android.content.Intent(
-                                            android.provider.Settings.ACTION_SETTINGS
+                            ToggleRow(
+                                label = "Open bubbles in Pop-Up Window (off = switch to open app)",
+                                checked = settings.openAppBubblesInPopup,
+                                onCheckedChange = { v -> onUpdateSettings { it.copy(openAppBubblesInPopup = v) } }
+                            )
+
+                            if (settings.openAppBubblesInPopup) {
+                                val bubbleContext = LocalContext.current
+                                val freeformEnabled = remember {
+                                    bubbleContext.packageManager.hasSystemFeature(
+                                        android.content.pm.PackageManager.FEATURE_FREEFORM_WINDOW_MANAGEMENT
+                                    ) || runCatching {
+                                        android.provider.Settings.Global.getInt(
+                                            bubbleContext.contentResolver,
+                                            "enable_freeform_support",
+                                            0
+                                        ) == 1
+                                    }.getOrDefault(false)
+                                }
+                                PermissionStatusRow(
+                                    title = "Freeform Pop-Up Windows",
+                                    subtitle = if (freeformEnabled) {
+                                        "Freeform Pop-Up Active · Underlying app stays visible"
+                                    } else {
+                                        "Enable Freeform Windows in Developer Options"
+                                    },
+                                    granted = freeformEnabled,
+                                    onClick = {
+                                        val devIntent = android.content.Intent(
+                                            android.provider.Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS
                                         ).apply { addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK) }
-                                        runCatching { bubbleContext.startActivity(fallback) }
+                                        runCatching { bubbleContext.startActivity(devIntent) }.onFailure {
+                                            val fallback = android.content.Intent(
+                                                android.provider.Settings.ACTION_SETTINGS
+                                            ).apply { addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK) }
+                                            runCatching { bubbleContext.startActivity(fallback) }
+                                        }
                                     }
-                                }
-                            )
+                                )
+                            }
 
                             HorizontalDivider(color = palette.secondaryTextOnCard.copy(alpha = 0.16f))
 
@@ -766,7 +746,7 @@ fun FrostSettingsPopover(
                                 onCheckedChange = { v -> onUpdateSettings { it.copy(showRecentsInQuickDial = v) } }
                             )
                             ToggleRow(
-                                label = "Press & hold recent apps for Close & App Info",
+                                label = "Press & hold recent apps for radial shortcuts, alerts & bubble",
                                 checked = settings.floatingRecentsHoldOptions,
                                 onCheckedChange = { v -> onUpdateSettings { it.copy(floatingRecentsHoldOptions = v) } }
                             )

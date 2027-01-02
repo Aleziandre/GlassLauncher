@@ -231,32 +231,20 @@ fun BrightnessWidget(
     val context = LocalContext.current
 
     var brightnessFraction by remember {
-        mutableFloatStateOf(readSystemBrightnessFraction(context))
+        mutableFloatStateOf(com.glasslauncher.app.data.SystemBrightnessHelper.readSliderFraction(context))
     }
 
     fun applyBrightness(newFraction: Float) {
-        val clamped = newFraction.coerceIn(0.05f, 1f)
+        val clamped = newFraction.coerceIn(0f, 1f)
         brightnessFraction = clamped
+        val linear = com.glasslauncher.app.data.SystemBrightnessHelper.gammaToLinear(clamped)
         val activity = context as? Activity
         activity?.window?.let { win ->
             val lp = win.attributes
-            lp.screenBrightness = clamped
+            lp.screenBrightness = if (clamped <= 0.005f) 0.01f else linear.coerceIn(0.01f, 1f)
             win.attributes = lp
         }
-        if (Settings.System.canWrite(context)) {
-            runCatching {
-                Settings.System.putInt(
-                    context.contentResolver,
-                    Settings.System.SCREEN_BRIGHTNESS_MODE,
-                    Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
-                )
-                Settings.System.putInt(
-                    context.contentResolver,
-                    Settings.System.SCREEN_BRIGHTNESS,
-                    (clamped * 255f).roundToInt().coerceIn(10, 255)
-                )
-            }
-        }
+        com.glasslauncher.app.data.SystemBrightnessHelper.applySliderFraction(context, clamped)
     }
 
     BoxWithConstraints(
@@ -307,7 +295,7 @@ fun BrightnessWidget(
                 value = brightnessFraction,
                 enabled = interactive,
                 onValueChange = ::applyBrightness,
-                valueRange = 0.05f..1f,
+                valueRange = 0f..1f,
                 colors = SliderDefaults.colors(
                     thumbColor = ink,
                     activeTrackColor = ink,
@@ -320,7 +308,7 @@ fun BrightnessWidget(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    listOf("25%" to 0.25f, "65%" to 0.65f, "100%" to 1.0f).forEach { (label, level) ->
+                    listOf("0%" to 0f, "50%" to 0.5f, "100%" to 1.0f).forEach { (label, level) ->
                         Box(
                             modifier = Modifier
                                 .weight(1f)
@@ -357,15 +345,4 @@ fun BrightnessWidget(
             }
         }
     }
-}
-
-private fun readSystemBrightnessFraction(context: Context): Float {
-    return runCatching {
-        val raw = Settings.System.getInt(
-            context.contentResolver,
-            Settings.System.SCREEN_BRIGHTNESS,
-            128
-        )
-        (raw / 255f).coerceIn(0.05f, 1f)
-    }.getOrDefault(0.5f)
 }

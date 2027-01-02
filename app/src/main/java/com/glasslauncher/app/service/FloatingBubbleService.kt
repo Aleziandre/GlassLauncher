@@ -2,7 +2,6 @@ package com.glasslauncher.app.service
 
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
-import android.app.ActivityManager
 import android.app.ActivityOptions
 import android.app.Notification
 import android.app.NotificationChannel
@@ -11,11 +10,13 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
+import android.content.pm.LauncherApps
 import android.content.pm.ServiceInfo
+import android.content.pm.ShortcutInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.hardware.camera2.CameraCharacteristics
@@ -26,6 +27,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.Process
 import android.provider.MediaStore
 import android.provider.Settings
 import android.view.Gravity
@@ -40,15 +42,14 @@ import android.widget.ImageView
 import android.widget.TextView
 import androidx.compose.ui.graphics.toArgb
 import com.glasslauncher.app.MainActivity
-import com.glasslauncher.app.data.AppBubbleStyle
 import com.glasslauncher.app.data.AppNotificationItem
-import com.glasslauncher.app.data.BubbleWindowLaunchMode
 import com.glasslauncher.app.data.DialShortcutItem
 import com.glasslauncher.app.data.DialShortcutKind
 import com.glasslauncher.app.data.LauncherNotificationService
 import com.glasslauncher.app.data.LauncherPreferences
 import com.glasslauncher.app.data.LauncherSettings
 import com.glasslauncher.app.data.RecentAppTapMode
+import com.glasslauncher.app.data.SystemBrightnessHelper
 import com.glasslauncher.app.ui.components.expandAndroidNotificationShade
 import com.glasslauncher.app.ui.theme.GlassPalette
 import com.glasslauncher.app.ui.theme.toPalette
@@ -62,13 +63,22 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * System-wide floating theme-matched glass dial, Native Android-style top App Bubble Bar,
- * edge floating app orbs, and Recent Apps dial with press-and-hold Close / App Info menu.
+ * System-wide floating theme-matched glass dial & free-floating app bubbles:
+ * - Quick Tap on Control Dial: opens 180° Half-Circle Quick Controls (true 0–100% perceptual brightness,
+ *   volume, media, torch, rotation, Recents, Home, Settings).
+ * - Press & Hold on Control Dial: opens 90° Quarter-Arc Preset Dial (up to 10 customizable shortcuts).
+ * - Press & Hold on any Recent App (or Floating App Bubble): blurs the background (Android 12+ native
+ *   blur) and pops curved radial option wedges directly out of the dial with real Android App Shortcuts,
+ *   Live Notifications preview, and Bubble Window toggle.
+ * - Floating App Bubbles: leave any app floating freely around the screen just like the shortcut bubble;
+ *   tap to jump straight back to that open app, hold for its radial shortcuts & alerts, or drag to the
+ *   bottom ✕ pill to remove.
  */
 class FloatingBubbleService : Service() {
 
     private lateinit var windowManager: WindowManager
     private lateinit var audioManager: AudioManager
+    private lateinit var launcherApps: LauncherApps
     private lateinit var preferences: LauncherPreferences
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -83,19 +93,19 @@ class FloatingBubbleService : Service() {
     private var bubbleParams: WindowManager.LayoutParams? = null
     private var quickControlsView: RadialQuickControlsView? = null
     private var radialDialView: RadialDialOverlayView? = null
-    private var recentOptionsView: RecentAppOptionsOverlayView? = null
+    private var radialDialParams: WindowManager.LayoutParams? = null
 
-    private var nativeBubbleBarView: NativeBubbleBarOverlayView? = null
-    private var nativeBubbleBarParams: WindowManager.LayoutParams? = null
-    private var nativeBubbleBarY: Int = -1
-    private var activeBubblePackage: String? = null
-    private val activeBubblePackages = mutableListOf<String>()
-
-    private val appBubbles = LinkedHashMap<String, Pair<FrameLayout, WindowManager.LayoutParams>>()
+    private data class FloatingAppBubbleHolder(
+        val container: FrameLayout,
+        val badgeView: TextView,
+        val params: WindowManager.LayoutParams
+    )
+    private val appBubbles = LinkedHashMap<String, FloatingAppBubbleHolder>()
+    private var dismissZoneView: TextView? = null
+    private var dismissZoneActive = false
 
     private var isQuickControlsOpen = false
     private var isRadialOpen = false
-    private var isShowingRecentsDial = false
     private var isTorchOn = false
     private var bubbleOpacity = 0.85f
     private var showControlDial = false
@@ -106,42 +116,25 @@ class FloatingBubbleService : Service() {
         super.onCreate()
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        launcherApps = getSystemService(Context.LAUNCHER_APPS_SERVICE) as LauncherApps
         preferences = LauncherPreferences(this)
         isRunning = true
-        nativeBubbleBarY = dp(38)
         startForegroundSafe()
 
         serviceScope.launch {
             LauncherNotificationService.notificationsByPackage.collectLatest { map ->
                 latestNotifications = map
-                nativeBubbleBarView?.refreshContent()
+                refreshAllAppBubbleBadges()
             }
         }
 
         serviceScope.launch {
             preferences.settingsFlow.collectLatest { settings ->
-                val prevStyle = currentSettings.appBubbleStyle
                 currentSettings = settings
                 currentPalette = settings.themePreset.toPalette()
                 bubbleOpacity = settings.floatingBubbleOpacity.coerceIn(0.15f, 1.0f)
-
-                // Keep activeBubblePackages synced with persisted pinned bubbles
-                if (settings.pinnedBubblePackages.isNotEmpty() || activeBubblePackages.isNotEmpty()) {
-                    activeBubblePackages.clear()
-                    activeBubblePackages.addAll(settings.pinnedBubblePackages.distinct().take(6))
-                    if (activeBubblePackage != null && activeBubblePackage !in activeBubblePackages) {
-                        activeBubblePackage = activeBubblePackages.firstOrNull()
-                    }
-                }
-
                 applyThemeToBubbleView()
                 applyThemeToAllAppBubbles()
-
-                if (prevStyle != settings.appBubbleStyle) {
-                    syncAppBubblePresentation()
-                } else {
-                    nativeBubbleBarView?.refreshContent()
-                }
             }
         }
     }
@@ -155,20 +148,23 @@ class FloatingBubbleService : Service() {
         when (intent?.action) {
             ACTION_STOP -> {
                 showControlDial = false
-                removeRecentOptionsMenu()
                 removeRadialDial()
                 removeQuickControls()
                 removeBubble()
-                if (appBubbles.isEmpty() && nativeBubbleBarView == null) stopSelf()
+                hideDismissZone()
+                if (appBubbles.isEmpty()) stopSelf()
                 return START_NOT_STICKY
             }
 
             ACTION_ADD_APP_BUBBLE -> {
                 val pkg = intent.getStringExtra(EXTRA_APP_PACKAGE)
-                val label = intent.getStringExtra(EXTRA_APP_LABEL).orEmpty()
                 if (!pkg.isNullOrBlank()) {
-                    addOrFocusAppBubble(pkg, label)
-                    launchAppFromFloating(pkg, currentSettings.bubbleWindowLaunchMode)
+                    addOrFocusAppBubble(pkg)
+                    if (currentSettings.openAppBubblesInPopup) {
+                        launchAppAsPopupWindow(pkg)
+                    } else {
+                        launchStandardSingleTask(pkg)
+                    }
                 }
                 return START_STICKY
             }
@@ -191,12 +187,11 @@ class FloatingBubbleService : Service() {
         isRunning = false
         mainHandler.removeCallbacksAndMessages(null)
         serviceScope.cancel()
-        removeRecentOptionsMenu()
         removeRadialDial()
         removeQuickControls()
         removeBubble()
         removeAllAppBubbles()
-        removeNativeBubbleBar()
+        hideDismissZone()
     }
 
     private fun startForegroundSafe() {
@@ -278,17 +273,38 @@ class FloatingBubbleService : Service() {
     }
 
     private fun applyThemeToAllAppBubbles() {
-        val bgAlpha = (48f + bubbleOpacity * 198f).roundToInt().coerceIn(48, 246)
+        val bgAlpha = (44f + bubbleOpacity * 202f).roundToInt().coerceIn(44, 246)
         val strokeAlpha = (120f + bubbleOpacity * 105f).roundToInt().coerceIn(120, 225)
         val bgColor = withAlpha(currentPalette.dialogBaseTint.toArgb(), bgAlpha)
         val strokeColor = withAlpha(currentPalette.accent.toArgb(), strokeAlpha)
-        appBubbles.values.forEach { (container, _) ->
-            container.background = GradientDrawable().apply {
+        val accentColor = currentPalette.accent.toArgb()
+        val onAccentColor = currentPalette.onAccent.toArgb()
+
+        appBubbles.values.forEach { holder ->
+            holder.container.background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(bgColor)
                 setStroke(dp(1.8f), strokeColor)
             }
-            container.alpha = (0.38f + bubbleOpacity * 0.62f).coerceIn(0.38f, 1.0f)
+            holder.container.alpha = (0.36f + bubbleOpacity * 0.64f).coerceIn(0.36f, 1.0f)
+            holder.badgeView.background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(accentColor)
+                setStroke(dp(1), bgColor)
+            }
+            holder.badgeView.setTextColor(onAccentColor)
+        }
+    }
+
+    private fun refreshAllAppBubbleBadges() {
+        appBubbles.forEach { (pkg, holder) ->
+            val count = latestNotifications[pkg]?.size ?: 0
+            if (count > 0) {
+                holder.badgeView.visibility = View.VISIBLE
+                holder.badgeView.text = count.coerceAtMost(99).toString()
+            } else {
+                holder.badgeView.visibility = View.GONE
+            }
         }
     }
 
@@ -443,158 +459,26 @@ class FloatingBubbleService : Service() {
         runCatching { windowManager.addView(container, params) }
     }
 
-    // --- App Bubbles Routing (Native Top Bubble Bar OR Edge Floating Orbs) ---
-
-    private fun syncAppBubblePresentation() {
-        val packages = activeBubblePackages.toList()
-        if (currentSettings.appBubbleStyle == AppBubbleStyle.NATIVE_BUBBLE_BAR) {
-            removeAllAppBubbles()
-            if (packages.isNotEmpty()) {
-                ensureNativeBubbleBar()
-                nativeBubbleBarView?.refreshContent()
-            } else {
-                removeNativeBubbleBar()
-            }
-        } else {
-            removeNativeBubbleBar()
-            removeAllAppBubbles()
-            packages.forEach { pkg ->
-                addEdgeAppOrb(pkg)
-            }
-        }
-    }
-
-    private fun addOrFocusAppBubble(packageName: String, label: String) {
-        activeBubblePackage = packageName
-        if (packageName !in activeBubblePackages) {
-            activeBubblePackages.add(0, packageName)
-            if (activeBubblePackages.size > 6) {
-                activeBubblePackages.removeAt(activeBubblePackages.lastIndex)
-            }
-            val updated = activeBubblePackages.toList()
-            serviceScope.launch {
-                preferences.update { it.copy(pinnedBubblePackages = updated) }
-            }
-        }
-        recordRecentPackageAsync(packageName)
-
-        if (currentSettings.appBubbleStyle == AppBubbleStyle.NATIVE_BUBBLE_BAR) {
-            removeAllAppBubbles()
-            ensureNativeBubbleBar()
-            nativeBubbleBarView?.refreshContent()
-        } else {
-            removeNativeBubbleBar()
-            addEdgeAppOrb(packageName)
-        }
-    }
-
-    private fun ensureNativeBubbleBar() {
-        if (nativeBubbleBarView != null) return
-
-        val barView = NativeBubbleBarOverlayView(
-            context = this,
-            getBubblePackages = { activeBubblePackages.toList() },
-            getActivePackage = { activeBubblePackage },
-            getRecentPackages = { currentSettings.recentPackages },
-            getLaunchMode = { currentSettings.bubbleWindowLaunchMode },
-            getPalette = { currentPalette },
-            getDialOpacity = { bubbleOpacity },
-            getNotifications = { pkg -> latestNotifications[pkg].orEmpty() },
-            isFreeformSupported = { isFreeformWindowingAvailable() },
-            loadAppLabel = { pkg -> resolveAppLabel(pkg) },
-            loadAppIcon = { pkg -> runCatching { packageManager.getApplicationIcon(pkg) }.getOrNull() },
-            loadAddableApps = { loadLaunchableAppPairs() },
-            onTapBubble = { pkg ->
-                activeBubblePackage = pkg
-                launchAppFromFloating(pkg, currentSettings.bubbleWindowLaunchMode)
-            },
-            onLongPressBubble = { pkg, label ->
-                showRecentAppOptionsMenu(pkg, label)
-            },
-            onAddBubbleApp = { pkg, label ->
-                addOrFocusAppBubble(pkg, label)
-                launchAppFromFloating(pkg, currentSettings.bubbleWindowLaunchMode)
-            },
-            onCloseBubble = { pkg ->
-                closeAppFromFloatingRecents(pkg, goHomeFirst = false)
-            },
-            onDismissAlerts = { pkg ->
-                LauncherNotificationService.dismissPackageNotifications(pkg)
-            },
-            onSelectLaunchMode = { mode ->
-                serviceScope.launch {
-                    preferences.update { it.copy(bubbleWindowLaunchMode = mode) }
-                }
-            },
-            onOpenFreeformSettings = {
-                openDeveloperFreeformSettings()
-            },
-            onHideBubbleBar = {
-                clearAllPinnedBubbles()
-            },
-            onRequestBarRelayout = { isExpanded, dragDeltaY ->
-                val v = nativeBubbleBarView ?: return@NativeBubbleBarOverlayView
-                val p = nativeBubbleBarParams ?: return@NativeBubbleBarOverlayView
-                if (dragDeltaY != null) {
-                    val maxY = (resources.displayMetrics.heightPixels * 0.72f).roundToInt()
-                    nativeBubbleBarY = (nativeBubbleBarY + dragDeltaY).coerceIn(dp(26), maxY)
-                    p.y = nativeBubbleBarY
-                }
-                p.width = if (isExpanded) {
-                    WindowManager.LayoutParams.MATCH_PARENT
-                } else {
-                    WindowManager.LayoutParams.WRAP_CONTENT
-                }
-                runCatching { windowManager.updateViewLayout(v, p) }
-            }
-        )
-
-        val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            overlayWindowType(),
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            y = nativeBubbleBarY.coerceAtLeast(dp(26))
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
-            }
-        }
-
-        nativeBubbleBarView = barView
-        nativeBubbleBarParams = params
-        runCatching { windowManager.addView(barView, params) }
-    }
-
-    private fun removeNativeBubbleBar() {
-        nativeBubbleBarView?.let { v ->
-            runCatching { windowManager.removeView(v) }
-        }
-        nativeBubbleBarView = null
-        nativeBubbleBarParams = null
-    }
-
-    private fun clearAllPinnedBubbles() {
-        activeBubblePackages.clear()
-        activeBubblePackage = null
-        removeNativeBubbleBar()
-        removeAllAppBubbles()
-        serviceScope.launch {
-            preferences.update { it.copy(pinnedBubblePackages = emptyList()) }
-        }
-        if (!showControlDial) stopSelf()
-    }
+    // --- Free-Floating App Bubbles (Leave floating anywhere like the shortcut bubble!) ---
 
     @SuppressLint("ClickableViewAccessibility")
-    private fun addEdgeAppOrb(packageName: String) {
-        if (packageName in appBubbles) return
+    private fun addOrFocusAppBubble(packageName: String) {
+        recordRecentPackageAsync(packageName)
+        if (packageName in appBubbles) {
+            // Subtle attention pulse on already-floating bubble
+            appBubbles[packageName]?.container?.let { c ->
+                c.animate().scaleX(1.12f).scaleY(1.12f).setDuration(110).withEndAction {
+                    c.animate().scaleX(1f).scaleY(1f).setDuration(120).start()
+                }.start()
+            }
+            return
+        }
 
-        val sizePx = dp(52)
+        val sizePx = dp(54)
         val container = FrameLayout(this).apply {
             elevation = dp(10).toFloat()
+            clipChildren = false
+            clipToPadding = false
         }
 
         val appIcon = runCatching { packageManager.getApplicationIcon(packageName) }.getOrNull()
@@ -602,7 +486,7 @@ class FloatingBubbleService : Service() {
             if (appIcon != null) setImageDrawable(appIcon)
             else setImageResource(android.R.drawable.sym_def_app_icon)
             scaleType = ImageView.ScaleType.FIT_CENTER
-            setPadding(dp(10), dp(10), dp(10), dp(10))
+            setPadding(dp(11), dp(11), dp(11), dp(11))
         }
         container.addView(
             iconView,
@@ -612,8 +496,27 @@ class FloatingBubbleService : Service() {
             )
         )
 
+        val badgeView = TextView(this).apply {
+            textSize = 9.5f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+        }
+        val notifCount = latestNotifications[packageName]?.size ?: 0
+        if (notifCount > 0) {
+            badgeView.visibility = View.VISIBLE
+            badgeView.text = notifCount.coerceAtMost(99).toString()
+        }
+        container.addView(
+            badgeView,
+            FrameLayout.LayoutParams(dp(18), dp(18), Gravity.TOP or Gravity.END).apply {
+                topMargin = dp(1)
+                marginEnd = dp(1)
+            }
+        )
+
         val metrics = resources.displayMetrics
-        val stackOffset = appBubbles.size * dp(62)
+        val stackIndex = appBubbles.size
         val params = WindowManager.LayoutParams(
             sizePx,
             sizePx,
@@ -623,9 +526,9 @@ class FloatingBubbleService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = dp(12)
-            y = ((metrics.heightPixels * 0.28f).toInt() + stackOffset)
-                .coerceIn(dp(56), metrics.heightPixels - sizePx - dp(80))
+            x = dp(14)
+            y = ((metrics.heightPixels * 0.24f).toInt() + stackIndex * dp(66))
+                .coerceIn(dp(64), metrics.heightPixels - sizePx - dp(120))
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
@@ -638,11 +541,20 @@ class FloatingBubbleService : Service() {
         var dragged = false
         var held = false
 
-        val longPressMenu = Runnable {
+        val holdToRadialMenu = Runnable {
             if (!dragged) {
                 held = true
                 container.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                showRecentAppOptionsMenu(packageName, resolveAppLabel(packageName))
+                val loc = IntArray(2)
+                container.getLocationOnScreen(loc)
+                val anchorX = loc[0] + container.width * 0.5f
+                val anchorY = loc[1] + container.height * 0.5f
+                openStandaloneAppSubDial(
+                    packageName = packageName,
+                    anchorX = anchorX,
+                    anchorY = anchorY,
+                    isAlreadyFloatingBubble = true
+                )
             }
         }
 
@@ -655,9 +567,9 @@ class FloatingBubbleService : Service() {
                     touchY = event.rawY
                     dragged = false
                     held = false
-                    container.animate().scaleX(0.92f).scaleY(0.92f).setDuration(80).start()
-                    mainHandler.removeCallbacks(longPressMenu)
-                    mainHandler.postDelayed(longPressMenu, 480L)
+                    container.animate().scaleX(0.91f).scaleY(0.91f).setDuration(85).start()
+                    mainHandler.removeCallbacks(holdToRadialMenu)
+                    mainHandler.postDelayed(holdToRadialMenu, 360L)
                     true
                 }
 
@@ -667,42 +579,64 @@ class FloatingBubbleService : Service() {
                     val dy = (event.rawY - touchY).roundToInt()
                     if (!dragged && (abs(dx) > dp(8) || abs(dy) > dp(8))) {
                         dragged = true
-                        mainHandler.removeCallbacks(longPressMenu)
+                        mainHandler.removeCallbacks(holdToRadialMenu)
+                        showDismissZone()
                     }
                     if (dragged) {
-                        params.x = initialX + dx
-                        params.y = (initialY + dy).coerceIn(dp(40), metrics.heightPixels - sizePx - dp(24))
-                        val inDismissZone = params.y > metrics.heightPixels - sizePx - dp(72)
-                        container.alpha = if (inDismissZone) 0.45f else (0.38f + bubbleOpacity * 0.62f).coerceIn(0.38f, 1.0f)
+                        val maxX = metrics.widthPixels - sizePx - dp(6)
+                        val maxY = metrics.heightPixels - sizePx - dp(24)
+                        params.x = (initialX + dx).coerceIn(dp(6), maxX)
+                        params.y = (initialY + dy).coerceIn(dp(36), maxY)
+
+                        val inDismiss = params.y > metrics.heightPixels - sizePx - dp(96) &&
+                            abs((params.x + sizePx / 2) - metrics.widthPixels / 2) < dp(110)
+                        if (inDismiss != dismissZoneActive) {
+                            dismissZoneActive = inDismiss
+                            updateDismissZoneHighlight(inDismiss)
+                            if (inDismiss) {
+                                container.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            }
+                        }
+                        container.alpha = if (inDismiss) 0.48f else (0.36f + bubbleOpacity * 0.64f).coerceIn(0.36f, 1.0f)
                         runCatching { windowManager.updateViewLayout(container, params) }
                     }
                     true
                 }
 
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    mainHandler.removeCallbacks(longPressMenu)
-                    container.animate().scaleX(1f).scaleY(1f).setDuration(100).start()
+                    mainHandler.removeCallbacks(holdToRadialMenu)
+                    container.animate().scaleX(1f).scaleY(1f).setDuration(110).start()
+                    val wasInDismiss = dismissZoneActive
+                    hideDismissZone()
                     if (held) return@setOnTouchListener true
 
                     if (!dragged && event.action == MotionEvent.ACTION_UP) {
                         container.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                        launchAppFromFloating(packageName, currentSettings.bubbleWindowLaunchMode)
+                        // Default: seamlessly take the user straight back to that open app!
+                        if (currentSettings.openAppBubblesInPopup) {
+                            launchAppAsPopupWindow(packageName)
+                        } else {
+                            launchStandardSingleTask(packageName)
+                        }
                     } else if (dragged) {
-                        if (params.y > metrics.heightPixels - sizePx - dp(72)) {
+                        if (wasInDismiss) {
                             container.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                             removeAppBubble(packageName)
                         } else {
-                            container.alpha = (0.38f + bubbleOpacity * 0.62f).coerceIn(0.38f, 1.0f)
-                            val screenW = resources.displayMetrics.widthPixels
-                            val targetX = if (params.x + sizePx / 2 < screenW / 2) dp(10) else screenW - sizePx - dp(10)
-                            ValueAnimator.ofInt(params.x, targetX).apply {
-                                duration = 190
-                                interpolator = DecelerateInterpolator()
-                                addUpdateListener { anim ->
-                                    params.x = anim.animatedValue as Int
-                                    runCatching { windowManager.updateViewLayout(container, params) }
+                            container.alpha = (0.36f + bubbleOpacity * 0.64f).coerceIn(0.36f, 1.0f)
+                            // Leave floating right where the user dropped it (or snap to edge if user enabled edge-snap)
+                            if (currentSettings.snapAppBubblesToEdge) {
+                                val screenW = resources.displayMetrics.widthPixels
+                                val targetX = if (params.x + sizePx / 2 < screenW / 2) dp(10) else screenW - sizePx - dp(10)
+                                ValueAnimator.ofInt(params.x, targetX).apply {
+                                    duration = 190
+                                    interpolator = DecelerateInterpolator()
+                                    addUpdateListener { anim ->
+                                        params.x = anim.animatedValue as Int
+                                        runCatching { windowManager.updateViewLayout(container, params) }
+                                    }
+                                    start()
                                 }
-                                start()
                             }
                         }
                     }
@@ -713,98 +647,94 @@ class FloatingBubbleService : Service() {
             }
         }
 
-        appBubbles[packageName] = container to params
+        appBubbles[packageName] = FloatingAppBubbleHolder(container, badgeView, params)
         applyThemeToAllAppBubbles()
         runCatching { windowManager.addView(container, params) }
+
+        val updatedPinned = appBubbles.keys.toList()
+        serviceScope.launch {
+            preferences.update { it.copy(pinnedBubblePackages = updatedPinned) }
+        }
     }
 
     private fun removeAppBubble(packageName: String) {
-        activeBubblePackages.remove(packageName)
-        if (activeBubblePackage == packageName) {
-            activeBubblePackage = activeBubblePackages.firstOrNull()
+        appBubbles.remove(packageName)?.let { holder ->
+            runCatching { windowManager.removeView(holder.container) }
         }
-        val updated = activeBubblePackages.toList()
+        val updatedPinned = appBubbles.keys.toList()
         serviceScope.launch {
-            preferences.update { it.copy(pinnedBubblePackages = updated) }
+            preferences.update { it.copy(pinnedBubblePackages = updatedPinned) }
         }
-        appBubbles.remove(packageName)?.let { (view, _) ->
-            runCatching { windowManager.removeView(view) }
-        }
-        if (activeBubblePackages.isEmpty()) {
-            removeNativeBubbleBar()
-        } else {
-            nativeBubbleBarView?.refreshContent()
-        }
-        if (!showControlDial && appBubbles.isEmpty() && nativeBubbleBarView == null) {
+        if (!showControlDial && appBubbles.isEmpty()) {
             stopSelf()
         }
     }
 
     private fun removeAllAppBubbles() {
-        appBubbles.values.forEach { (view, _) ->
-            runCatching { windowManager.removeView(view) }
+        appBubbles.values.forEach { holder ->
+            runCatching { windowManager.removeView(holder.container) }
         }
         appBubbles.clear()
     }
 
-    /**
-     * Launches an app from a bubble or floating dial WITHOUT FLAG_ACTIVITY_MULTIPLE_TASK so Android
-     * reuses/focuses the existing task cleanly and NEVER creates duplicate entries in system Recents!
-     */
-    private fun launchAppFromFloating(packageName: String, mode: BubbleWindowLaunchMode) {
-        val launchIntent = packageManager.getLaunchIntentForPackage(packageName) ?: return
-        recordRecentPackageAsync(packageName)
-
-        when (mode) {
-            BubbleWindowLaunchMode.FREEFORM_POPUP -> {
-                launchIntent.addFlags(
-                    Intent.FLAG_ACTIVITY_NEW_TASK or
-                        Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
-                )
-                val metrics = resources.displayMetrics
-                val topInset = (nativeBubbleBarY.coerceAtLeast(dp(38)) + dp(68))
-                    .coerceAtMost((metrics.heightPixels * 0.25f).roundToInt())
-                val floatingBounds = Rect(
-                    dp(12),
-                    topInset,
-                    metrics.widthPixels - dp(12),
-                    metrics.heightPixels - dp(86)
-                )
-                val options = ActivityOptions.makeBasic().apply {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                        setLaunchBounds(floatingBounds)
-                    }
-                    runCatching {
-                        val method = ActivityOptions::class.java.getMethod(
-                            "setLaunchWindowingMode",
-                            Int::class.javaPrimitiveType
-                        )
-                        method.invoke(this, 5) // WINDOWING_MODE_FREEFORM
-                    }
-                }
-                runCatching {
-                    startActivity(launchIntent, options.toBundle())
-                }.onFailure {
-                    launchStandardSingleTask(packageName)
-                }
-            }
-
-            BubbleWindowLaunchMode.ADJACENT_SPLIT -> {
-                launchIntent.addFlags(
-                    Intent.FLAG_ACTIVITY_NEW_TASK or
-                        Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT or
-                        Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
-                )
-                runCatching { startActivity(launchIntent) }.onFailure {
-                    launchStandardSingleTask(packageName)
-                }
-            }
-
-            BubbleWindowLaunchMode.FULL_SCREEN_SWITCH -> {
-                launchStandardSingleTask(packageName)
-            }
+    private fun showDismissZone() {
+        if (dismissZoneView != null) return
+        dismissZoneActive = false
+        val pill = TextView(this).apply {
+            text = "✕  Drop to remove"
+            textSize = 12.5f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setPadding(dp(18), dp(10), dp(18), dp(10))
+            elevation = dp(12).toFloat()
+            alpha = 0f
+            scaleX = 0.85f
+            scaleY = 0.85f
         }
+        dismissZoneView = pill
+        updateDismissZoneHighlight(false)
+
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            overlayWindowType(),
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            y = dp(42)
+        }
+        runCatching { windowManager.addView(pill, params) }
+        pill.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(150).start()
     }
+
+    private fun updateDismissZoneHighlight(active: Boolean) {
+        val pill = dismissZoneView ?: return
+        val bgArgb = if (active) currentPalette.error.toArgb() else currentPalette.dialogBaseTint.toArgb()
+        val strokeArgb = if (active) currentPalette.error.toArgb() else currentPalette.accent.toArgb()
+        val txtArgb = if (active) Color.WHITE else currentPalette.primaryTextOnCard.toArgb()
+        pill.setTextColor(txtArgb)
+        pill.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(24f).toFloat()
+            setColor(withAlpha(bgArgb, if (active) 225 else 205))
+            setStroke(dp(1.2f), withAlpha(strokeArgb, if (active) 255 else 130))
+        }
+        val targetScale = if (active) 1.08f else 1f
+        pill.animate().scaleX(targetScale).scaleY(targetScale).setDuration(110).start()
+    }
+
+    private fun hideDismissZone() {
+        dismissZoneActive = false
+        dismissZoneView?.let { v ->
+            runCatching { windowManager.removeView(v) }
+        }
+        dismissZoneView = null
+    }
+
+    // --- Single-Task App Launching (Zero Duplicate Recents!) ---
 
     private fun launchStandardSingleTask(packageName: String) {
         val launch = packageManager.getLaunchIntentForPackage(packageName)?.apply {
@@ -817,6 +747,38 @@ class FloatingBubbleService : Service() {
         runCatching { startActivity(launch) }
     }
 
+    private fun launchAppAsPopupWindow(packageName: String) {
+        val launchIntent = packageManager.getLaunchIntentForPackage(packageName) ?: return
+        recordRecentPackageAsync(packageName)
+        launchIntent.addFlags(
+            Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED
+        )
+        val metrics = resources.displayMetrics
+        val marginX = dp(14)
+        val topInset = (metrics.heightPixels * 0.14f).roundToInt()
+        val bottomInset = (metrics.heightPixels * 0.86f).roundToInt()
+        val floatingBounds = Rect(marginX, topInset, metrics.widthPixels - marginX, bottomInset)
+
+        val options = ActivityOptions.makeBasic().apply {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                setLaunchBounds(floatingBounds)
+            }
+            runCatching {
+                val method = ActivityOptions::class.java.getMethod(
+                    "setLaunchWindowingMode",
+                    Int::class.javaPrimitiveType
+                )
+                method.invoke(this, 5) // WINDOWING_MODE_FREEFORM
+            }
+        }
+        runCatching {
+            startActivity(launchIntent, options.toBundle())
+        }.onFailure {
+            launchStandardSingleTask(packageName)
+        }
+    }
+
     private fun recordRecentPackageAsync(packageName: String) {
         serviceScope.launch {
             preferences.update { current ->
@@ -827,34 +789,38 @@ class FloatingBubbleService : Service() {
         }
     }
 
-    private fun isFreeformWindowingAvailable(): Boolean {
-        val hasFeature = packageManager.hasSystemFeature(PackageManager.FEATURE_FREEFORM_WINDOW_MANAGEMENT)
-        val devSetting = runCatching {
-            Settings.Global.getInt(contentResolver, "enable_freeform_support", 0) == 1
-        }.getOrDefault(false)
-        return hasFeature || devSetting
-    }
+    // --- Real Android App Shortcuts Loading for Radial Sub-Dial ---
 
-    private fun openDeveloperFreeformSettings() {
-        val intent = Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        runCatching { startActivity(intent) }.onFailure {
-            val fallback = Intent(Settings.ACTION_SETTINGS).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    private fun loadShortcutsForPackage(packageName: String): List<Pair<ShortcutInfo, Drawable?>> {
+        val hasHost = runCatching { launcherApps.hasShortcutHostPermission() }.getOrDefault(false)
+        if (!hasHost) return emptyList()
+        return runCatching {
+            val query = LauncherApps.ShortcutQuery().apply {
+                setPackage(packageName)
+                setQueryFlags(
+                    LauncherApps.ShortcutQuery.FLAG_MATCH_DYNAMIC or
+                        LauncherApps.ShortcutQuery.FLAG_MATCH_MANIFEST or
+                        LauncherApps.ShortcutQuery.FLAG_MATCH_PINNED
+                )
             }
-            runCatching { startActivity(fallback) }
-        }
+            val dpi = resources.displayMetrics.densityDpi
+            launcherApps.getShortcuts(query, Process.myUserHandle()).orEmpty()
+                .filter { it.isEnabled }
+                .sortedWith(compareByDescending<ShortcutInfo> { it.isDeclaredInManifest }.thenBy { it.rank })
+                .take(4)
+                .map { info ->
+                    val icon = runCatching { launcherApps.getShortcutIconDrawable(info, dpi) }.getOrNull()
+                    info to icon
+                }
+        }.getOrDefault(emptyList())
     }
 
     // --- Radial Preset Dial (Press & Hold) ---
 
     private fun showRadialDial(anchorX: Float, anchorY: Float) {
-        removeRecentOptionsMenu()
         removeRadialDial()
         removeQuickControls()
         isRadialOpen = true
-        isShowingRecentsDial = false
 
         val shortcuts = currentSettings.dialShortcuts.ifEmpty { LauncherSettings.defaultDialShortcuts() }
         val appIcons = LinkedHashMap<String, Drawable>()
@@ -874,6 +840,7 @@ class FloatingBubbleService : Service() {
             dialOpacity = bubbleOpacity,
             animationSpeed = currentSettings.animationSpeed,
             reducedMotion = currentSettings.reducedMotion,
+            onBlurRequested = { enable -> setRadialDialBlur(enable) },
             onActivate = { chosen ->
                 removeRadialDial()
                 executeDialShortcut(chosen)
@@ -883,18 +850,34 @@ class FloatingBubbleService : Service() {
             }
         )
 
+        val params = fullScreenOverlayParams(blurBehind = false)
         radialDialView = dialView
-        runCatching { windowManager.addView(dialView, fullScreenOverlayParams()) }
+        radialDialParams = params
+        runCatching { windowManager.addView(dialView, params) }
+    }
+
+    private fun setRadialDialBlur(enabled: Boolean) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        val view = radialDialView ?: return
+        val params = radialDialParams ?: return
+        if (enabled) {
+            params.flags = params.flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+            params.blurBehindRadius = dp(28)
+        } else {
+            params.flags = params.flags and WindowManager.LayoutParams.FLAG_BLUR_BEHIND.inv()
+            params.blurBehindRadius = 0
+        }
+        runCatching { windowManager.updateViewLayout(view, params) }
     }
 
     private fun removeRadialDial() {
         isRadialOpen = false
-        isShowingRecentsDial = false
         radialDialView?.let { v ->
             runCatching { windowManager.removeView(v) }
         }
         radialDialView = null
-        if (!isQuickControlsOpen && recentOptionsView == null) {
+        radialDialParams = null
+        if (!isQuickControlsOpen && showControlDial) {
             bubbleView?.visibility = View.VISIBLE
             bubbleView?.alpha = (0.32f + bubbleOpacity * 0.68f).coerceIn(0.32f, 1.0f)
         }
@@ -928,7 +911,6 @@ class FloatingBubbleService : Service() {
             }
         }
 
-        removeRecentOptionsMenu()
         removeRadialDial()
         removeQuickControls()
         isQuickControlsOpen = true
@@ -937,16 +919,15 @@ class FloatingBubbleService : Service() {
         val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
         val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
         val canWrite = Settings.System.canWrite(this)
-        val curBright = runCatching {
-            Settings.System.getInt(contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128)
-        }.getOrDefault(128).coerceIn(10, 255)
+        // True perceptual AOSP brightness curve so 0% on the dial reaches real 0% system brightness!
+        val curBrightFrac = SystemBrightnessHelper.readSliderFraction(this)
 
         val dial = RadialQuickControlsView(
             context = this,
             rawAnchorX = anchorX,
             rawAnchorY = anchorY,
             initialVolumeFraction = curVol.toFloat() / maxVol.toFloat(),
-            initialBrightnessFraction = (curBright - 10f) / 245f,
+            initialBrightnessFraction = curBrightFrac,
             initialTorchOn = isTorchOn,
             initialAutoRotateOn = isAutoRotateOn(),
             canWriteSettings = canWrite,
@@ -960,10 +941,7 @@ class FloatingBubbleService : Service() {
                 runCatching { audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0) }
             },
             onBrightnessChange = { frac ->
-                if (Settings.System.canWrite(this)) {
-                    val value = (10 + frac * 245f).roundToInt().coerceIn(10, 255)
-                    applySystemBrightness(value)
-                }
+                SystemBrightnessHelper.applySliderFraction(this, frac)
             },
             onRequestWriteSettings = {
                 removeQuickControls()
@@ -1027,7 +1005,7 @@ class FloatingBubbleService : Service() {
                 showControlDial = false
                 removeQuickControls()
                 removeBubble()
-                if (appBubbles.isEmpty() && nativeBubbleBarView == null) stopSelf()
+                if (appBubbles.isEmpty()) stopSelf()
             },
             onDismiss = {
                 removeQuickControls()
@@ -1035,7 +1013,7 @@ class FloatingBubbleService : Service() {
         )
 
         quickControlsView = dial
-        runCatching { windowManager.addView(dial, fullScreenOverlayParams()) }
+        runCatching { windowManager.addView(dial, fullScreenOverlayParams(blurBehind = false)) }
     }
 
     private fun removeQuickControls() {
@@ -1044,7 +1022,7 @@ class FloatingBubbleService : Service() {
             runCatching { windowManager.removeView(v) }
         }
         quickControlsView = null
-        if (!isRadialOpen && recentOptionsView == null && showControlDial) {
+        if (!isRadialOpen && showControlDial) {
             bubbleView?.visibility = View.VISIBLE
             bubbleView?.alpha = (0.32f + bubbleOpacity * 0.68f).coerceIn(0.32f, 1.0f)
         }
@@ -1110,7 +1088,7 @@ class FloatingBubbleService : Service() {
         }
     }
 
-    // --- Recent Apps Dial + Long-Press Context Menu & Close ---
+    // --- Recent Apps Dial + Integrated Radial Sub-Dial (Shortcuts, Notifications, Bubble Window) ---
 
     private fun buildRecentDialPayload(packages: List<String>): Pair<List<DialShortcutItem>, Map<String, Drawable>> {
         val maxItems = currentSettings.floatingRecentsMaxCount.coerceIn(4, 10)
@@ -1160,15 +1138,13 @@ class FloatingBubbleService : Service() {
             }
         }
 
-        removeRecentOptionsMenu()
         removeRadialDial()
         removeQuickControls()
         isRadialOpen = true
-        isShowingRecentsDial = true
         bubbleView?.visibility = View.GONE
 
         val holdOn = currentSettings.floatingRecentsHoldOptions
-        val caption = if (holdOn) "RECENT APPS · TAP OR HOLD" else "RECENT APPS · TAP TO SWITCH"
+        val caption = if (holdOn) "RECENT APPS · HOLD FOR OPTIONS" else "RECENT APPS · TAP TO SWITCH"
 
         val dialView = RadialDialOverlayView(
             context = this,
@@ -1182,14 +1158,25 @@ class FloatingBubbleService : Service() {
             reducedMotion = currentSettings.reducedMotion,
             headerCaption = caption,
             holdMenuEnabled = holdOn,
+            onBlurRequested = { enable -> setRadialDialBlur(enable) },
             onLongPress = { item ->
-                showRecentAppOptionsMenu(item.target, item.label)
+                populateAppSubDial(
+                    dialView = radialDialView ?: return@RadialDialOverlayView,
+                    packageName = item.target,
+                    appLabel = item.label,
+                    standalone = false,
+                    isAlreadyFloatingBubble = item.target in appBubbles
+                )
             },
             onActivate = { chosen ->
                 removeRadialDial()
                 if (currentSettings.floatingRecentsTapMode == RecentAppTapMode.OPEN_AS_BUBBLE) {
-                    addOrFocusAppBubble(chosen.target, chosen.label)
-                    launchAppFromFloating(chosen.target, currentSettings.bubbleWindowLaunchMode)
+                    addOrFocusAppBubble(chosen.target)
+                    if (currentSettings.openAppBubblesInPopup) {
+                        launchAppAsPopupWindow(chosen.target)
+                    } else {
+                        launchStandardSingleTask(chosen.target)
+                    }
                 } else {
                     launchStandardSingleTask(chosen.target)
                 }
@@ -1201,131 +1188,204 @@ class FloatingBubbleService : Service() {
             latchForTapMode()
         }
 
+        val params = fullScreenOverlayParams(blurBehind = false)
         radialDialView = dialView
-        runCatching { windowManager.addView(dialView, fullScreenOverlayParams()) }
+        radialDialParams = params
+        runCatching { windowManager.addView(dialView, params) }
     }
 
-    private fun showRecentAppOptionsMenu(packageName: String, label: String) {
-        removeRecentOptionsMenu()
-        val appIcon = runCatching { packageManager.getApplicationIcon(packageName) }.getOrNull()
-        val menu = RecentAppOptionsOverlayView(
+    /**
+     * Opens the integrated radial sub-dial directly from a Floating App Bubble with blurred background!
+     */
+    private fun openStandaloneAppSubDial(
+        packageName: String,
+        anchorX: Float,
+        anchorY: Float,
+        isAlreadyFloatingBubble: Boolean
+    ) {
+        removeRadialDial()
+        removeQuickControls()
+        isRadialOpen = true
+        val label = resolveAppLabel(packageName)
+
+        val dialView = RadialDialOverlayView(
             context = this,
-            appLabel = label.ifBlank { resolveAppLabel(packageName) },
-            appIcon = appIcon,
+            rawAnchorX = anchorX,
+            rawAnchorY = anchorY,
+            shortcuts = emptyList(),
+            appIcons = emptyMap(),
             palette = currentPalette,
             dialOpacity = bubbleOpacity,
             animationSpeed = currentSettings.animationSpeed,
             reducedMotion = currentSettings.reducedMotion,
-            onCloseApp = { goHomeFirst ->
-                removeRecentOptionsMenu()
-                closeAppFromFloatingRecents(packageName, goHomeFirst)
-            },
-            onOpenAsBubble = {
-                removeRecentOptionsMenu()
-                removeRadialDial()
-                addOrFocusAppBubble(packageName, label)
-                launchAppFromFloating(packageName, currentSettings.bubbleWindowLaunchMode)
-            },
-            onAppInfo = {
-                removeRecentOptionsMenu()
-                removeRadialDial()
-                val infoIntent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                    data = Uri.fromParts("package", packageName, null)
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            onBlurRequested = { enable -> setRadialDialBlur(enable) },
+            onActivate = {},
+            onDismiss = { removeRadialDial() }
+        )
+
+        val params = fullScreenOverlayParams(blurBehind = true)
+        radialDialView = dialView
+        radialDialParams = params
+        runCatching { windowManager.addView(dialView, params) }
+
+        populateAppSubDial(
+            dialView = dialView,
+            packageName = packageName,
+            appLabel = label,
+            standalone = true,
+            isAlreadyFloatingBubble = isAlreadyFloatingBubble
+        )
+    }
+
+    /**
+     * Populates the integrated radial sub-dial with:
+     * - Open as Bubble Window (or Pop-Up / Remove when invoked from an existing floating bubble)
+     * - Real Android App Shortcuts (up to 4)
+     * - Live Notifications preview + Alerts / Clear Alerts wedges
+     * (No Close App / Clear Recents buttons!)
+     */
+    private fun populateAppSubDial(
+        dialView: RadialDialOverlayView,
+        packageName: String,
+        appLabel: String,
+        standalone: Boolean,
+        isAlreadyFloatingBubble: Boolean
+    ) {
+        val appIcon = runCatching { packageManager.getApplicationIcon(packageName) }.getOrNull()
+        val shortcuts = loadShortcutsForPackage(packageName)
+        val shortcutLookup = LinkedHashMap<String, ShortcutInfo>()
+        val activeNotifs = latestNotifications[packageName].orEmpty()
+        val notifPreviews = activeNotifs.map { RadialAppNotificationPreview(it.title, it.text) }
+
+        val options = mutableListOf<RadialSubOption>()
+
+        // 1. Bubble Window option (always available!)
+        if (isAlreadyFloatingBubble) {
+            options.add(
+                RadialSubOption(
+                    id = "popup_window",
+                    label = "Pop-Up",
+                    glyphKey = "POPUP"
+                )
+            )
+            options.add(
+                RadialSubOption(
+                    id = "remove_bubble",
+                    label = "Remove",
+                    glyphKey = "REMOVE_BUBBLE"
+                )
+            )
+        } else {
+            options.add(
+                RadialSubOption(
+                    id = "bubble_window",
+                    label = "Bubble",
+                    glyphKey = "BUBBLE"
+                )
+            )
+        }
+
+        // 2. Live Notifications wedge (+ Clear Alerts wedge when unread alerts exist)
+        options.add(
+            RadialSubOption(
+                id = "alerts",
+                label = if (activeNotifs.isNotEmpty()) "Alerts" else "No Alerts",
+                glyphKey = "NOTIF",
+                badgeCount = activeNotifs.size
+            )
+        )
+        if (activeNotifs.isNotEmpty()) {
+            options.add(
+                RadialSubOption(
+                    id = "dismiss_alerts",
+                    label = "Clear",
+                    glyphKey = "DISMISS_NOTIF"
+                )
+            )
+        }
+
+        // 3. Real Android App Shortcuts right on the radial wedges!
+        shortcuts.forEachIndexed { idx, (info, icon) ->
+            val shortLbl = info.shortLabel?.toString()?.trim()
+                ?.ifEmpty { info.longLabel?.toString()?.trim() }
+                .orEmpty()
+                .ifEmpty { "Shortcut ${idx + 1}" }
+            val key = "sc_${info.id}"
+            shortcutLookup[key] = info
+            options.add(
+                RadialSubOption(
+                    id = key,
+                    label = shortLbl,
+                    glyphKey = "SHORTCUT",
+                    icon = icon
+                )
+            )
+        }
+
+        // Ensure at least 3 balanced wedges even if app has no shortcuts & no alerts
+        if (options.size < 3) {
+            options.add(
+                RadialSubOption(
+                    id = "open_app",
+                    label = "Open",
+                    glyphKey = "OPEN"
+                )
+            )
+        }
+
+        dialView.enterAppSubDial(
+            appLabel = appLabel,
+            appIcon = appIcon,
+            options = options.take(10),
+            notifications = notifPreviews,
+            standalone = standalone,
+            onSelectOption = { chosen ->
+                when (chosen.id) {
+                    "bubble_window" -> {
+                        removeRadialDial()
+                        addOrFocusAppBubble(packageName)
+                        if (currentSettings.openAppBubblesInPopup) {
+                            launchAppAsPopupWindow(packageName)
+                        } else {
+                            launchStandardSingleTask(packageName)
+                        }
+                    }
+                    "popup_window" -> {
+                        removeRadialDial()
+                        launchAppAsPopupWindow(packageName)
+                    }
+                    "remove_bubble" -> {
+                        removeRadialDial()
+                        removeAppBubble(packageName)
+                    }
+                    "alerts", "open_app" -> {
+                        removeRadialDial()
+                        launchStandardSingleTask(packageName)
+                    }
+                    "dismiss_alerts" -> {
+                        LauncherNotificationService.dismissPackageNotifications(packageName)
+                        // Refresh sub-dial cleanly so notification banner disappears smoothly
+                        mainHandler.postDelayed({
+                            radialDialView?.let { activeDial ->
+                                populateAppSubDial(activeDial, packageName, appLabel, standalone, isAlreadyFloatingBubble)
+                            }
+                        }, 120L)
+                    }
+                    else -> {
+                        val sc = shortcutLookup[chosen.id]
+                        removeRadialDial()
+                        if (sc != null) {
+                            recordRecentPackageAsync(packageName)
+                            runCatching { launcherApps.startShortcut(sc, null, null) }
+                        }
+                    }
                 }
-                runCatching { startActivity(infoIntent) }
             },
-            onClearAllRecents = {
-                removeRecentOptionsMenu()
-                clearAllFloatingRecents()
-            },
-            onDismiss = {
-                removeRecentOptionsMenu()
+            onTapNotification = {
+                removeRadialDial()
+                launchStandardSingleTask(packageName)
             }
         )
-        recentOptionsView = menu
-        runCatching { windowManager.addView(menu, fullScreenOverlayParams()) }
-    }
-
-    private fun removeRecentOptionsMenu() {
-        recentOptionsView?.let { v ->
-            runCatching { windowManager.removeView(v) }
-        }
-        recentOptionsView = null
-        if (!isRadialOpen && !isQuickControlsOpen && showControlDial) {
-            bubbleView?.visibility = View.VISIBLE
-            bubbleView?.alpha = (0.32f + bubbleOpacity * 0.68f).coerceIn(0.32f, 1.0f)
-        }
-    }
-
-    private fun closeAppFromFloatingRecents(packageName: String, goHomeFirst: Boolean) {
-        val remaining = currentSettings.recentPackages.filterNot { it == packageName }
-        activeBubblePackages.remove(packageName)
-        if (activeBubblePackage == packageName) {
-            activeBubblePackage = activeBubblePackages.firstOrNull()
-        }
-        val remainingBubbles = activeBubblePackages.toList()
-
-        serviceScope.launch {
-            preferences.update { cur ->
-                cur.copy(
-                    recentPackages = cur.recentPackages.filterNot { it == packageName },
-                    pinnedBubblePackages = remainingBubbles
-                )
-            }
-        }
-
-        // Remove active edge orb or refresh native bubble bar
-        appBubbles.remove(packageName)?.let { (v, _) ->
-            runCatching { windowManager.removeView(v) }
-        }
-        if (remainingBubbles.isEmpty()) {
-            removeNativeBubbleBar()
-        } else {
-            nativeBubbleBarView?.refreshContent()
-        }
-
-        // Pause media if playing from the closed app
-        if (LauncherNotificationService.mediaPlayback.value?.packageName == packageName &&
-            LauncherNotificationService.mediaPlayback.value?.isPlaying == true
-        ) {
-            dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE)
-        }
-
-        val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-        runCatching { am.killBackgroundProcesses(packageName) }
-
-        if (goHomeFirst) {
-            removeRadialDial()
-            val homeIntent = Intent(this, MainActivity::class.java).apply {
-                putExtra(EXTRA_NAV_TARGET, "HOME")
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            }
-            runCatching { startActivity(homeIntent) }
-            // Second sweep after the app moves out of foreground into background
-            mainHandler.postDelayed({
-                runCatching { am.killBackgroundProcesses(packageName) }
-            }, 260L)
-        } else if (isShowingRecentsDial && radialDialView != null) {
-            val (updatedItems, updatedIcons) = buildRecentDialPayload(remaining)
-            if (updatedItems.isEmpty()) {
-                removeRadialDial()
-            } else {
-                radialDialView?.updateShortcutsLive(updatedItems, updatedIcons)
-            }
-        }
-    }
-
-    private fun clearAllFloatingRecents() {
-        val toKill = currentSettings.recentPackages.toList()
-        val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-        toKill.forEach { pkg ->
-            runCatching { am.killBackgroundProcesses(pkg) }
-        }
-        serviceScope.launch {
-            preferences.update { it.copy(recentPackages = emptyList()) }
-        }
-        removeRadialDial()
     }
 
     private fun resolveAppLabel(packageName: String): String {
@@ -1335,26 +1395,6 @@ class FloatingBubbleService : Service() {
             val info = packageManager.getApplicationInfo(packageName, 0)
             packageManager.getApplicationLabel(info).toString()
         }.getOrDefault(packageName)
-    }
-
-    private fun loadLaunchableAppPairs(): List<Pair<String, String>> {
-        val mainIntent = Intent(Intent.ACTION_MAIN).apply {
-            addCategory(Intent.CATEGORY_LAUNCHER)
-        }
-        val selfPkg = packageName
-        return runCatching {
-            packageManager.queryIntentActivities(mainIntent, 0)
-                .asSequence()
-                .map { ri ->
-                    val pkg = ri.activityInfo.packageName
-                    val label = ri.loadLabel(packageManager)?.toString()?.trim().orEmpty().ifEmpty { pkg }
-                    pkg to label
-                }
-                .filter { (pkg, _) -> pkg != selfPkg }
-                .distinctBy { it.first }
-                .sortedBy { it.second.lowercase() }
-                .toList()
-        }.getOrDefault(emptyList())
     }
 
     private fun launchGoogleGemini() {
@@ -1419,31 +1459,25 @@ class FloatingBubbleService : Service() {
         WindowManager.LayoutParams.TYPE_PHONE
     }
 
-    private fun fullScreenOverlayParams(): WindowManager.LayoutParams = WindowManager.LayoutParams(
-        WindowManager.LayoutParams.MATCH_PARENT,
-        WindowManager.LayoutParams.MATCH_PARENT,
-        overlayWindowType(),
-        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-        PixelFormat.TRANSLUCENT
-    ).apply {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+    private fun fullScreenOverlayParams(blurBehind: Boolean): WindowManager.LayoutParams {
+        var flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        if (blurBehind && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            flags = flags or WindowManager.LayoutParams.FLAG_BLUR_BEHIND
         }
-    }
-
-    private fun applySystemBrightness(value: Int) {
-        runCatching {
-            Settings.System.putInt(
-                contentResolver,
-                Settings.System.SCREEN_BRIGHTNESS_MODE,
-                Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL
-            )
-            Settings.System.putInt(
-                contentResolver,
-                Settings.System.SCREEN_BRIGHTNESS,
-                value.coerceIn(10, 255)
-            )
+        return WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            overlayWindowType(),
+            flags,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+            if (blurBehind && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                blurBehindRadius = dp(28)
+            }
         }
     }
 
