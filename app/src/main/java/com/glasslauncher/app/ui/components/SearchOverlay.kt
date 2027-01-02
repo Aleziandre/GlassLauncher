@@ -130,8 +130,10 @@ fun SearchOverlay(
 
     val filteredNotes = remember(qLower, notes) {
         if (qLower.isEmpty()) emptyList()
-        else notes.filter {
-            it.title.lowercase().contains(qLower) || it.body.lowercase().contains(qLower)
+        else notes.filter { note ->
+            note.title.lowercase().contains(qLower) ||
+                note.body.lowercase().contains(qLower) ||
+                note.checklistItems.any { it.text.lowercase().contains(qLower) }
         }
     }
 

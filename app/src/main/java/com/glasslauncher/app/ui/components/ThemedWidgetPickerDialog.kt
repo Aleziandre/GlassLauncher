@@ -73,6 +73,8 @@ private data class ResolvedWidgetEntry(
 fun ThemedWidgetPickerDialog(
     appWidgetManager: AppWidgetManager,
     enabledBuiltInWidgets: List<BuiltInWidgetType>,
+    adaptAppWidgetsToTheme: Boolean,
+    onToggleAdaptAppWidgets: () -> Unit,
     onToggleBuiltInWidget: (BuiltInWidgetType) -> Unit,
     onSelectAndroidWidget: (AppWidgetProviderInfo) -> Unit,
     onDismiss: () -> Unit
@@ -120,7 +122,9 @@ fun ThemedWidgetPickerDialog(
     val q = query.trim().lowercase()
     val filteredBuiltIn = remember(q) {
         if (q.isEmpty()) BuiltInWidgetType.entries
-        else BuiltInWidgetType.entries.filter { it.displayName.lowercase().contains(q) }
+        else BuiltInWidgetType.entries.filter {
+            it.displayName.lowercase().contains(q) || builtInSubtitle(it).lowercase().contains(q)
+        }
     }
     val filteredAndroid = remember(q, providers) {
         if (q.isEmpty()) providers
@@ -140,7 +144,7 @@ fun ThemedWidgetPickerDialog(
         GlassSurface(
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.86f)
+                .fillMaxHeight(0.88f)
                 .clickable(enabled = false, onClick = {}),
             shape = RoundedCornerShape(28.dp),
             baseTint = palette.dialogBaseTint,
@@ -227,6 +231,53 @@ fun ThemedWidgetPickerDialog(
                     }
                 }
 
+                // Auto-Adapt App Widgets to Launcher Theme Toggle Pill
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(
+                            if (adaptAppWidgetsToTheme) palette.accent.copy(alpha = 0.18f)
+                            else palette.secondaryTextOnCard.copy(alpha = 0.09f)
+                        )
+                        .clickable(onClick = onToggleAdaptAppWidgets)
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Auto-Adapt App Widgets to Theme",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = palette.primaryTextOnCard
+                        )
+                        Text(
+                            text = if (adaptAppWidgetsToTheme) {
+                                "Active · Third-party app widgets recolor to match launcher"
+                            } else {
+                                "Off · Tap to harmonize third-party widget colors with theme"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.secondaryTextOnCard
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(
+                                if (adaptAppWidgetsToTheme) palette.accent
+                                else palette.secondaryTextOnCard.copy(alpha = 0.18f)
+                            )
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = if (adaptAppWidgetsToTheme) "ON" else "OFF",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (adaptAppWidgetsToTheme) palette.onAccent else palette.primaryTextOnCard
+                        )
+                    }
+                }
+
                 HorizontalDivider(color = palette.secondaryTextOnCard.copy(alpha = 0.16f))
 
                 // Results List
@@ -238,7 +289,7 @@ fun ThemedWidgetPickerDialog(
                     if (filteredBuiltIn.isNotEmpty()) {
                         item(key = "hdr_builtin") {
                             Text(
-                                text = "GLASSLAUNCHER WIDGETS",
+                                text = "GLASSLAUNCHER WIDGETS (${filteredBuiltIn.size})",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = palette.secondaryTextOnCard,
                                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
@@ -258,7 +309,8 @@ fun ThemedWidgetPickerDialog(
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    modifier = Modifier.weight(1f)
                                 ) {
                                     Box(
                                         modifier = Modifier
@@ -281,9 +333,11 @@ fun ThemedWidgetPickerDialog(
                                             color = palette.primaryTextOnCard
                                         )
                                         Text(
-                                            text = "Cardless · Matches active theme",
+                                            text = builtInSubtitle(builtIn),
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = palette.secondaryTextOnCard
+                                            color = palette.secondaryTextOnCard,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                 }
@@ -423,3 +477,18 @@ private fun WidgetPreviewThumb(
         Box(modifier = modifier)
     }
 }
+
+private fun builtInSubtitle(type: BuiltInWidgetType): String = when (type) {
+    BuiltInWidgetType.VOLUME_KNOB -> "Tactile rotary media volume dial"
+    BuiltInWidgetType.BRIGHTNESS_BAR -> "True 0–100% perceptual brightness slider"
+    BuiltInWidgetType.MEDIA_PLAYER -> "Live Now Playing track & playback controls"
+    BuiltInWidgetType.CLOCK_WIDGET -> "Resizable custom launcher clock"
+    BuiltInWidgetType.BATTERY_STATUS -> "Live battery %, charging bar & temperature"
+    BuiltInWidgetType.QUICK_FOCUS -> "Interactive Pomodoro focus timer & counter"
+    BuiltInWidgetType.AGENDA_CALENDAR -> "Next upcoming calendar events at a glance"
+    BuiltInWidgetType.TODAY_TASKS -> "Check off Today's Tasks right from Widgets"
+    BuiltInWidgetType.PINNED_NOTE -> "Pinned idea or interactive checklist note"
+    BuiltInWidgetType.QUICK_TOGGLES -> "Flashlight, Ringer, Wi-Fi & Bluetooth hub"
+    BuiltInWidgetType.DAY_PROGRESS -> "Day elapsed %, task ratio & focus rhythm"
+}
+

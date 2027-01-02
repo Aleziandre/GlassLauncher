@@ -8,6 +8,7 @@ import com.glasslauncher.app.data.AppFolder
 import com.glasslauncher.app.data.AppNotificationItem
 import com.glasslauncher.app.data.AppRepository
 import com.glasslauncher.app.data.AppSortOrder
+import com.glasslauncher.app.data.AppWidgetThemeMode
 import com.glasslauncher.app.data.BuiltInWidgetType
 import com.glasslauncher.app.data.CalendarEventPreview
 import com.glasslauncher.app.data.CalendarRepository
@@ -15,6 +16,7 @@ import com.glasslauncher.app.data.ClockStyle
 import com.glasslauncher.app.data.FontStyleOption
 import com.glasslauncher.app.data.GlassThemePreset
 import com.glasslauncher.app.data.HapticStrength
+import com.glasslauncher.app.data.HostedWidgetThemeOverride
 import com.glasslauncher.app.data.IconSizeOption
 import com.glasslauncher.app.data.IconStyleOption
 import com.glasslauncher.app.data.InstalledApp
@@ -22,12 +24,16 @@ import com.glasslauncher.app.data.LauncherNotificationService
 import com.glasslauncher.app.data.LauncherPreferences
 import com.glasslauncher.app.data.LauncherSettings
 import com.glasslauncher.app.data.MediaPlaybackInfo
+import com.glasslauncher.app.data.NoteCategoryTag
+import com.glasslauncher.app.data.NoteChecklistItem
 import com.glasslauncher.app.data.NoteItem
 import com.glasslauncher.app.data.QuickActionType
 import com.glasslauncher.app.data.RowDensityOption
 import com.glasslauncher.app.data.SurfaceEffect
 import com.glasslauncher.app.data.SwipeDownAction
 import com.glasslauncher.app.data.TaskItem
+import com.glasslauncher.app.data.TaskPriority
+import com.glasslauncher.app.data.TaskScheduleTag
 import com.glasslauncher.app.data.WidgetGridPlacement
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -35,6 +41,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import java.util.Calendar
 import java.util.UUID
 
 data class LauncherUiState(
@@ -47,6 +54,7 @@ data class LauncherUiState(
     val notificationsByPackage: Map<String, List<AppNotificationItem>> = emptyMap(),
     val mediaPlayback: MediaPlaybackInfo? = null,
     val nextCalendarEvent: CalendarEventPreview? = null,
+    val upcomingCalendarEvents: List<CalendarEventPreview> = emptyList(),
     val hasNotificationAccess: Boolean = false,
     val hasCalendarPermission: Boolean = false,
     val isLoadingApps: Boolean = true
@@ -66,16 +74,16 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private val calendarPermissionFlow = MutableStateFlow(
         calendarRepository.hasCalendarPermission()
     )
-    private val nextEventFlow = MutableStateFlow<CalendarEventPreview?>(null)
+    private val upcomingEventsFlow = MutableStateFlow<List<CalendarEventPreview>>(emptyList())
 
     private val auxiliaryFlow = combine(
         LauncherNotificationService.notificationsByPackage,
         LauncherNotificationService.mediaPlayback,
-        nextEventFlow,
+        upcomingEventsFlow,
         notificationAccessFlow,
         calendarPermissionFlow
-    ) { notifications, media, nextEvent, hasNotif, hasCal ->
-        AuxData(notifications, media, nextEvent, hasNotif, hasCal)
+    ) { notifications, media, upcomingEvents, hasNotif, hasCal ->
+        AuxData(notifications, media, upcomingEvents, hasNotif, hasCal)
     }
 
     val uiState: StateFlow<LauncherUiState> = combine(
@@ -113,7 +121,8 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             hiddenApps = hiddenApps,
             notificationsByPackage = aux.notifications,
             mediaPlayback = aux.media,
-            nextCalendarEvent = aux.nextEvent,
+            nextCalendarEvent = aux.upcomingEvents.firstOrNull(),
+            upcomingCalendarEvents = aux.upcomingEvents,
             hasNotificationAccess = aux.hasNotif,
             hasCalendarPermission = aux.hasCal,
             isLoadingApps = loading
@@ -127,6 +136,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     init {
         refreshApps()
         refreshCalendarEvent()
+        autoResetDailyTasksIfNewDay()
     }
 
     fun refreshApps() {
@@ -143,12 +153,34 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         calendarPermissionFlow.value = calendarRepository.hasCalendarPermission()
         LauncherNotificationService.refreshMedia()
         refreshCalendarEvent()
+        autoResetDailyTasksIfNewDay()
     }
 
     fun refreshCalendarEvent() {
         viewModelScope.launch {
             calendarPermissionFlow.value = calendarRepository.hasCalendarPermission()
-            nextEventFlow.value = calendarRepository.loadNextUpcomingEvent()
+            upcomingEventsFlow.value = calendarRepository.loadUpcomingEvents(limit = 4)
+        }
+    }
+
+    private fun autoResetDailyTasksIfNewDay() {
+        val todayKey = currentLocalDayKey()
+        viewModelScope.launch {
+            preferences.update { current ->
+                var changed = false
+                val updated = current.tasks.map { task ->
+                    if (task.scheduleTag == TaskScheduleTag.DAILY &&
+                        task.isCompleted &&
+                        task.completedEpochDay in 1 until todayKey
+                    ) {
+                        changed = true
+                        task.copy(isCompleted = false, completedEpochDay = 0L)
+                    } else {
+                        task
+                    }
+                }
+                if (changed) current.copy(tasks = updated) else current
+            }
         }
     }
 
@@ -336,7 +368,60 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    // --- Grid Widgets Management (Infinite-Feeling Canvas + Queue Reflow) ---
+    // --- Grid Widgets Management & App Widget Auto-Theme Adaptation ---
+
+    fun toggleAdaptAppWidgetsToTheme() {
+        viewModelScope.launch {
+            preferences.update { current ->
+                current.copy(adaptAppWidgetsToTheme = !current.adaptAppWidgetsToTheme)
+            }
+        }
+    }
+
+    fun setAppWidgetThemeMode(mode: AppWidgetThemeMode) {
+        viewModelScope.launch {
+            preferences.update { current ->
+                current.copy(appWidgetThemeMode = mode)
+            }
+        }
+    }
+
+    fun toggleAppWidgetGlassBackdrop() {
+        viewModelScope.launch {
+            preferences.update { current ->
+                current.copy(appWidgetGlassBackdrop = !current.appWidgetGlassBackdrop)
+            }
+        }
+    }
+
+    fun setHostedWidgetThemeOverride(widgetKey: String, override: HostedWidgetThemeOverride) {
+        viewModelScope.launch {
+            preferences.update { current ->
+                val nextMap = if (override == HostedWidgetThemeOverride.AUTO) {
+                    current.hostedWidgetThemeOverrides - widgetKey
+                } else {
+                    current.hostedWidgetThemeOverrides + (widgetKey to override)
+                }
+                current.copy(hostedWidgetThemeOverrides = nextMap)
+            }
+        }
+    }
+
+    fun recordCompletedFocusSession() {
+        viewModelScope.launch {
+            preferences.update { current ->
+                current.copy(completedFocusSessions = current.completedFocusSessions + 1)
+            }
+        }
+    }
+
+    fun setFocusDurationMinutes(minutes: Int) {
+        viewModelScope.launch {
+            preferences.update { current ->
+                current.copy(focusDurationMinutes = minutes.coerceIn(1, 120))
+            }
+        }
+    }
 
     fun toggleBuiltInWidget(widget: BuiltInWidgetType) {
         viewModelScope.launch {
@@ -349,16 +434,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 } else {
                     enabled.add(widget)
                     val activeMap = buildActivePlacementMap(current, excludeKey = key)
-                    val colSpan = when (widget) {
-                        BuiltInWidgetType.CLOCK_WIDGET, BuiltInWidgetType.MEDIA_PLAYER -> 4
-                        else -> 2
-                    }
-                    val rowSpan = when (widget) {
-                        BuiltInWidgetType.BATTERY_STATUS,
-                        BuiltInWidgetType.QUICK_FOCUS,
-                        BuiltInWidgetType.MEDIA_PLAYER -> 1
-                        else -> 2
-                    }
+                    val (colSpan, rowSpan) = defaultSpanForBuiltIn(widget)
                     val saved = current.widgetPlacements[key]
                     val placement = if (saved != null && !overlapsAny(saved, activeMap.values)) {
                         saved
@@ -397,10 +473,12 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     fun removeHostedAppWidgetId(widgetId: Int) {
         viewModelScope.launch {
+            val key = "hosted_$widgetId"
             preferences.update { current ->
                 current.copy(
                     hostedAppWidgetIds = current.hostedAppWidgetIds.filterNot { it == widgetId },
-                    widgetPlacements = current.widgetPlacements - "hosted_$widgetId"
+                    widgetPlacements = current.widgetPlacements - key,
+                    hostedWidgetThemeOverrides = current.hostedWidgetThemeOverrides - key
                 )
             }
         }
@@ -450,6 +528,35 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    /**
+     * Packs all active widgets neatly upward to remove empty vertical gaps while preserving
+     * each widget's horizontal column and top-to-bottom ordering.
+     */
+    fun compactWidgetGrid() {
+        viewModelScope.launch {
+            preferences.update { current ->
+                val active = buildActivePlacementMap(current)
+                val sorted = active.values.sortedWith(
+                    compareBy<WidgetGridPlacement> { it.row }.thenBy { it.col }
+                )
+                val packed = ArrayList<WidgetGridPlacement>(sorted.size)
+                val packedMap = LinkedHashMap<String, WidgetGridPlacement>()
+                for (w in sorted) {
+                    var targetRow = 0
+                    while (targetRow < w.row) {
+                        val probe = w.copy(row = targetRow)
+                        if (!overlapsAny(probe, packed)) break
+                        targetRow++
+                    }
+                    val finalPlacement = w.copy(row = targetRow)
+                    packed.add(finalPlacement)
+                    packedMap[finalPlacement.widgetKey] = finalPlacement
+                }
+                current.copy(widgetPlacements = current.widgetPlacements + packedMap)
+            }
+        }
+    }
+
     // --- Radial Preset Dial Shortcuts Management ---
 
     fun addDialShortcut(item: com.glasslauncher.app.data.DialShortcutItem) {
@@ -495,7 +602,11 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
 
     // --- Tasks & Notes Management ---
 
-    fun addTask(title: String) {
+    fun addTask(
+        title: String,
+        priority: TaskPriority = TaskPriority.NORMAL,
+        scheduleTag: TaskScheduleTag = TaskScheduleTag.TODAY
+    ) {
         val trimmed = title.trim()
         if (trimmed.isEmpty()) return
         viewModelScope.launch {
@@ -504,7 +615,10 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     tasks = current.tasks + TaskItem(
                         id = UUID.randomUUID().toString(),
                         title = trimmed,
-                        isCompleted = false
+                        isCompleted = false,
+                        priority = priority,
+                        scheduleTag = scheduleTag,
+                        createdAt = System.currentTimeMillis()
                     )
                 )
             }
@@ -512,11 +626,47 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun toggleTask(taskId: String) {
+        val todayKey = currentLocalDayKey()
         viewModelScope.launch {
             preferences.update { current ->
                 current.copy(
                     tasks = current.tasks.map { task ->
-                        if (task.id == taskId) task.copy(isCompleted = !task.isCompleted) else task
+                        if (task.id == taskId) {
+                            val nextCompleted = !task.isCompleted
+                            task.copy(
+                                isCompleted = nextCompleted,
+                                completedEpochDay = if (nextCompleted) todayKey else 0L
+                            )
+                        } else {
+                            task
+                        }
+                    }
+                )
+            }
+        }
+    }
+
+    fun updateTask(
+        taskId: String,
+        title: String,
+        priority: TaskPriority,
+        scheduleTag: TaskScheduleTag
+    ) {
+        val clean = title.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            preferences.update { current ->
+                current.copy(
+                    tasks = current.tasks.map { task ->
+                        if (task.id == taskId) {
+                            task.copy(
+                                title = clean,
+                                priority = priority,
+                                scheduleTag = scheduleTag
+                            )
+                        } else {
+                            task
+                        }
                     }
                 )
             }
@@ -531,39 +681,162 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun addNote(title: String, body: String) {
-        val cleanTitle = title.trim().ifEmpty { "Untitled Idea" }
+    fun clearCompletedTasks() {
+        viewModelScope.launch {
+            preferences.update { current ->
+                current.copy(
+                    tasks = current.tasks.filterNot {
+                        it.isCompleted && it.scheduleTag != TaskScheduleTag.DAILY
+                    }
+                )
+            }
+        }
+    }
+
+    fun resetDailyTasks() {
+        viewModelScope.launch {
+            preferences.update { current ->
+                current.copy(
+                    tasks = current.tasks.map { task ->
+                        if (task.scheduleTag == TaskScheduleTag.DAILY && task.isCompleted) {
+                            task.copy(isCompleted = false, completedEpochDay = 0L)
+                        } else {
+                            task
+                        }
+                    }
+                )
+            }
+        }
+    }
+
+    fun addNote(
+        title: String,
+        body: String,
+        isPinned: Boolean = false,
+        tag: NoteCategoryTag = NoteCategoryTag.IDEA,
+        isChecklist: Boolean = false,
+        checklistItems: List<NoteChecklistItem> = emptyList()
+    ) {
+        val cleanTitle = title.trim().ifEmpty {
+            if (isChecklist) "Checklist" else "Untitled Idea"
+        }
         val cleanBody = body.trim()
-        if (cleanBody.isEmpty() && title.trim().isEmpty()) return
+        if (cleanBody.isEmpty() && title.trim().isEmpty() && checklistItems.isEmpty()) return
         viewModelScope.launch {
             preferences.update { current ->
                 val newNote = NoteItem(
                     id = UUID.randomUUID().toString(),
                     title = cleanTitle,
                     body = cleanBody,
-                    updatedAt = System.currentTimeMillis()
+                    updatedAt = System.currentTimeMillis(),
+                    isPinned = isPinned,
+                    tag = tag,
+                    isChecklist = isChecklist,
+                    checklistItems = checklistItems
                 )
                 current.copy(notes = listOf(newNote) + current.notes)
             }
         }
     }
 
-    fun updateNote(noteId: String, title: String, body: String) {
+    fun updateNote(
+        noteId: String,
+        title: String,
+        body: String,
+        isPinned: Boolean = false,
+        tag: NoteCategoryTag = NoteCategoryTag.IDEA,
+        isChecklist: Boolean = false,
+        checklistItems: List<NoteChecklistItem> = emptyList()
+    ) {
         viewModelScope.launch {
             preferences.update { current ->
                 current.copy(
                     notes = current.notes.map { note ->
                         if (note.id == noteId) {
                             note.copy(
-                                title = title.trim().ifEmpty { "Untitled Idea" },
+                                title = title.trim().ifEmpty {
+                                    if (isChecklist) "Checklist" else "Untitled Idea"
+                                },
                                 body = body.trim(),
-                                updatedAt = System.currentTimeMillis()
+                                updatedAt = System.currentTimeMillis(),
+                                isPinned = isPinned,
+                                tag = tag,
+                                isChecklist = isChecklist,
+                                checklistItems = checklistItems
                             )
                         } else {
                             note
                         }
                     }
                 )
+            }
+        }
+    }
+
+    fun toggleNotePin(noteId: String) {
+        viewModelScope.launch {
+            preferences.update { current ->
+                current.copy(
+                    notes = current.notes.map { note ->
+                        if (note.id == noteId) note.copy(isPinned = !note.isPinned) else note
+                    }
+                )
+            }
+        }
+    }
+
+    fun toggleNoteChecklistItem(noteId: String, itemId: String) {
+        viewModelScope.launch {
+            preferences.update { current ->
+                current.copy(
+                    notes = current.notes.map { note ->
+                        if (note.id != noteId) {
+                            note
+                        } else {
+                            val updatedItems = note.checklistItems.map { item ->
+                                if (item.id == itemId) item.copy(isChecked = !item.isChecked) else item
+                            }
+                            note.copy(
+                                checklistItems = updatedItems,
+                                updatedAt = System.currentTimeMillis()
+                            )
+                        }
+                    }
+                )
+            }
+        }
+    }
+
+    fun convertNoteToTasks(note: NoteItem) {
+        val candidateLines: List<String> = if (note.isChecklist && note.checklistItems.isNotEmpty()) {
+            note.checklistItems.filterNot { it.isChecked }.map { it.text.trim() }
+        } else {
+            note.body.lines()
+                .map { it.trim().removePrefix("- ").removePrefix("* ").removePrefix("• ") }
+                .filter { it.isNotEmpty() }
+                .ifEmpty { listOf(note.title.trim()) }
+        }.filter { it.isNotEmpty() }
+
+        if (candidateLines.isEmpty()) return
+        viewModelScope.launch {
+            preferences.update { current ->
+                val existingActiveTitles = current.tasks
+                    .filterNot { it.isCompleted }
+                    .map { it.title.lowercase() }
+                    .toSet()
+                val additions = candidateLines
+                    .filterNot { it.lowercase() in existingActiveTitles }
+                    .map { line ->
+                        TaskItem(
+                            id = UUID.randomUUID().toString(),
+                            title = line,
+                            isCompleted = false,
+                            priority = TaskPriority.NORMAL,
+                            scheduleTag = TaskScheduleTag.TODAY,
+                            createdAt = System.currentTimeMillis()
+                        )
+                    }
+                if (additions.isEmpty()) current else current.copy(tasks = current.tasks + additions)
             }
         }
     }
@@ -579,7 +852,7 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     private data class AuxData(
         val notifications: Map<String, List<AppNotificationItem>>,
         val media: MediaPlaybackInfo?,
-        val nextEvent: CalendarEventPreview?,
+        val upcomingEvents: List<CalendarEventPreview>,
         val hasNotif: Boolean,
         val hasCal: Boolean
     )
@@ -587,6 +860,25 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
     companion object {
         const val GRID_COLS = 4
         const val GRID_MAX_ROWS = 120
+
+        private fun currentLocalDayKey(): Long {
+            val cal = Calendar.getInstance()
+            return cal.get(Calendar.YEAR) * 1000L + cal.get(Calendar.DAY_OF_YEAR)
+        }
+
+        fun defaultSpanForBuiltIn(type: BuiltInWidgetType): Pair<Int, Int> = when (type) {
+            BuiltInWidgetType.CLOCK_WIDGET,
+            BuiltInWidgetType.TODAY_TASKS,
+            BuiltInWidgetType.AGENDA_CALENDAR -> 4 to 2
+            BuiltInWidgetType.MEDIA_PLAYER,
+            BuiltInWidgetType.QUICK_TOGGLES -> 4 to 1
+            BuiltInWidgetType.BATTERY_STATUS,
+            BuiltInWidgetType.QUICK_FOCUS -> 2 to 1
+            BuiltInWidgetType.VOLUME_KNOB,
+            BuiltInWidgetType.BRIGHTNESS_BAR,
+            BuiltInWidgetType.PINNED_NOTE,
+            BuiltInWidgetType.DAY_PROGRESS -> 2 to 2
+        }
 
         fun overlaps(a: WidgetGridPlacement, b: WidgetGridPlacement): Boolean {
             val xOverlap = a.col < (b.col + b.colSpan) && (a.col + a.colSpan) > b.col
@@ -604,28 +896,41 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
             excludeKey: String? = null
         ): Map<String, WidgetGridPlacement> {
             val map = LinkedHashMap<String, WidgetGridPlacement>()
-            settings.enabledBuiltInWidgets.forEachIndexed { idx, type ->
+            settings.enabledBuiltInWidgets.forEach { type ->
                 val key = "builtin_${type.name}"
-                if (key == excludeKey) return@forEachIndexed
-                val placement = settings.widgetPlacements[key] ?: WidgetGridPlacement(
-                    widgetKey = key,
-                    col = (idx % 2) * 2,
-                    row = (idx / 2) * 2,
-                    colSpan = if (type == BuiltInWidgetType.CLOCK_WIDGET || type == BuiltInWidgetType.MEDIA_PLAYER) 4 else 2,
-                    rowSpan = if (type == BuiltInWidgetType.MEDIA_PLAYER || type == BuiltInWidgetType.BATTERY_STATUS || type == BuiltInWidgetType.QUICK_FOCUS) 1 else 2
-                )
+                if (key == excludeKey) return@forEach
+                val saved = settings.widgetPlacements[key]
+                val placement = if (saved != null && !overlapsAny(saved, map.values)) {
+                    saved
+                } else {
+                    val (colSpan, rowSpan) = defaultSpanForBuiltIn(type)
+                    val spot = findFirstOpenSlot(map, colSpan, rowSpan)
+                    WidgetGridPlacement(
+                        widgetKey = key,
+                        col = spot.first,
+                        row = spot.second,
+                        colSpan = colSpan,
+                        rowSpan = rowSpan
+                    )
+                }
                 map[key] = placement
             }
-            settings.hostedAppWidgetIds.forEachIndexed { idx, id ->
+            settings.hostedAppWidgetIds.forEach { id ->
                 val key = "hosted_$id"
-                if (key == excludeKey) return@forEachIndexed
-                val placement = settings.widgetPlacements[key] ?: WidgetGridPlacement(
-                    widgetKey = key,
-                    col = (idx % 2) * 2,
-                    row = 6 + (idx / 2) * 2,
-                    colSpan = 4,
-                    rowSpan = 2
-                )
+                if (key == excludeKey) return@forEach
+                val saved = settings.widgetPlacements[key]
+                val placement = if (saved != null && !overlapsAny(saved, map.values)) {
+                    saved
+                } else {
+                    val spot = findFirstOpenSlot(map, 4, 2)
+                    WidgetGridPlacement(
+                        widgetKey = key,
+                        col = spot.first,
+                        row = spot.second,
+                        colSpan = 4,
+                        rowSpan = 2
+                    )
+                }
                 map[key] = placement
             }
             return map
@@ -656,7 +961,6 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                 val hitsMoved = overlaps(candidate, moved)
 
                 if (hitsMoved && movedDown) {
-                    // Try sliding displaced widget ABOVE the moved widget (queue swap!)
                     val aboveRow = moved.row - candidate.rowSpan
                     if (aboveRow >= 0) {
                         val upCandidate = candidate.copy(row = aboveRow)
@@ -676,7 +980,6 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
                     }
                 }
 
-                // Cascade downward past every colliding widget until free
                 while (true) {
                     val colliders = placed.filter { overlaps(candidate, it) }
                     if (colliders.isEmpty()) break
@@ -714,3 +1017,4 @@ class LauncherViewModel(application: Application) : AndroidViewModel(application
         }
     }
 }
+

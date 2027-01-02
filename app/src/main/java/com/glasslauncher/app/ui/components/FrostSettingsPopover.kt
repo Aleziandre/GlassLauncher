@@ -380,6 +380,48 @@ fun FrostSettingsPopover(
                                 range = 0.10f..0.95f,
                                 onValueChange = { v -> onUpdateSettings { it.copy(frostOpacity = v) } }
                             )
+
+                            HorizontalDivider(color = palette.secondaryTextOnCard.copy(alpha = 0.16f))
+
+                            SectionLabel("App Widgets Theme Adaptation")
+                            ToggleRow(
+                                label = "Auto-adapt added app widgets to launcher theme",
+                                checked = settings.adaptAppWidgetsToTheme,
+                                onCheckedChange = { v ->
+                                    onUpdateSettings { it.copy(adaptAppWidgetsToTheme = v) }
+                                }
+                            )
+
+                            if (settings.adaptAppWidgetsToTheme) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    com.glasslauncher.app.data.AppWidgetThemeMode.entries.forEach { mode ->
+                                        ChoicePill(
+                                            label = mode.displayName,
+                                            selected = settings.appWidgetThemeMode == mode,
+                                            onClick = {
+                                                onUpdateSettings { it.copy(appWidgetThemeMode = mode) }
+                                            }
+                                        )
+                                    }
+                                }
+
+                                Text(
+                                    text = settings.appWidgetThemeMode.subtitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.secondaryTextOnCard
+                                )
+
+                                ToggleRow(
+                                    label = "Wrap adapted app widgets in frosted glass card",
+                                    checked = settings.appWidgetGlassBackdrop,
+                                    onCheckedChange = { v ->
+                                        onUpdateSettings { it.copy(appWidgetGlassBackdrop = v) }
+                                    }
+                                )
+                            }
                         }
 
                         SettingsCategory.CLOCK_FONTS -> {

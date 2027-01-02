@@ -28,7 +28,9 @@ data class MediaPlaybackInfo(
 
 data class CalendarEventPreview(
     val title: String,
-    val timeLabel: String
+    val timeLabel: String,
+    val dayLabel: String = "Today",
+    val startMillis: Long = 0L
 )
 
 @Serializable
@@ -156,10 +158,44 @@ data class AppFolder(
 )
 
 @Serializable
+enum class TaskPriority(val displayName: String, val badge: String) {
+    NORMAL("Normal", "·"),
+    MEDIUM("Medium", "●"),
+    HIGH("High", "!")
+}
+
+@Serializable
+enum class TaskScheduleTag(val displayName: String) {
+    TODAY("Today"),
+    TOMORROW("Tomorrow"),
+    UPCOMING("Soon"),
+    DAILY("Daily")
+}
+
+@Serializable
 data class TaskItem(
     val id: String,
     val title: String,
-    val isCompleted: Boolean = false
+    val isCompleted: Boolean = false,
+    val priority: TaskPriority = TaskPriority.NORMAL,
+    val scheduleTag: TaskScheduleTag = TaskScheduleTag.TODAY,
+    val completedEpochDay: Long = 0L,
+    val createdAt: Long = 0L
+)
+
+@Serializable
+enum class NoteCategoryTag(val displayName: String) {
+    IDEA("Idea"),
+    WORK("Work"),
+    PERSONAL("Personal"),
+    LIST("List")
+}
+
+@Serializable
+data class NoteChecklistItem(
+    val id: String,
+    val text: String,
+    val isChecked: Boolean = false
 )
 
 @Serializable
@@ -167,7 +203,11 @@ data class NoteItem(
     val id: String,
     val title: String,
     val body: String,
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    val isPinned: Boolean = false,
+    val tag: NoteCategoryTag = NoteCategoryTag.IDEA,
+    val isChecklist: Boolean = false,
+    val checklistItems: List<NoteChecklistItem> = emptyList()
 )
 
 @Serializable
@@ -177,7 +217,26 @@ enum class BuiltInWidgetType(val displayName: String) {
     MEDIA_PLAYER("Now Playing"),
     CLOCK_WIDGET("Custom Clock"),
     BATTERY_STATUS("Battery"),
-    QUICK_FOCUS("Focus Counter")
+    QUICK_FOCUS("Focus Timer"),
+    AGENDA_CALENDAR("Upcoming Agenda"),
+    TODAY_TASKS("Today's Tasks"),
+    PINNED_NOTE("Sticky Note"),
+    QUICK_TOGGLES("Quick System Hub"),
+    DAY_PROGRESS("Daily Rhythm")
+}
+
+@Serializable
+enum class AppWidgetThemeMode(val displayName: String, val subtitle: String) {
+    SMART_HARMONIZE("Smart Harmonize", "Material You dynamic palette + balanced theme duotone tint"),
+    MONO_CHAMELEON("Full Chameleon", "Pure monochrome / theme ink across all app widgets"),
+    DYNAMIC_PALETTE_ONLY("Material You Only", "Recolors Android 12+ dynamic widgets while keeping photos natural")
+}
+
+@Serializable
+enum class HostedWidgetThemeOverride(val displayName: String) {
+    AUTO("Auto"),
+    INVERT_DARK("Invert"),
+    ORIGINAL("Original")
 }
 
 @Serializable
@@ -295,12 +354,20 @@ data class LauncherSettings(
     val hiddenPackages: Set<String> = emptySet(),
     val customAppLabels: Map<String, String> = emptyMap(),
     val folders: List<AppFolder> = emptyList(),
+    // Theme-Adaptive App Widgets & Built-in Widget State
+    val adaptAppWidgetsToTheme: Boolean = false,
+    val appWidgetThemeMode: AppWidgetThemeMode = AppWidgetThemeMode.SMART_HARMONIZE,
+    val appWidgetGlassBackdrop: Boolean = false,
+    val hostedWidgetThemeOverrides: Map<String, HostedWidgetThemeOverride> = emptyMap(),
+    val completedFocusSessions: Int = 0,
+    val focusDurationMinutes: Int = 25,
     val enabledBuiltInWidgets: List<BuiltInWidgetType> = listOf(
         BuiltInWidgetType.VOLUME_KNOB,
         BuiltInWidgetType.BRIGHTNESS_BAR,
         BuiltInWidgetType.MEDIA_PLAYER,
         BuiltInWidgetType.CLOCK_WIDGET,
-        BuiltInWidgetType.BATTERY_STATUS
+        BuiltInWidgetType.BATTERY_STATUS,
+        BuiltInWidgetType.TODAY_TASKS
     ),
     val hostedAppWidgetIds: List<Int> = emptyList(),
     val widgetPlacements: Map<String, WidgetGridPlacement> = defaultWidgetPlacements(),
@@ -340,20 +407,60 @@ data class LauncherSettings(
             "builtin_${BuiltInWidgetType.QUICK_FOCUS.name}" to WidgetGridPlacement(
                 widgetKey = "builtin_${BuiltInWidgetType.QUICK_FOCUS.name}",
                 col = 2, row = 5, colSpan = 2, rowSpan = 1
+            ),
+            "builtin_${BuiltInWidgetType.TODAY_TASKS.name}" to WidgetGridPlacement(
+                widgetKey = "builtin_${BuiltInWidgetType.TODAY_TASKS.name}",
+                col = 0, row = 6, colSpan = 4, rowSpan = 2
+            ),
+            "builtin_${BuiltInWidgetType.AGENDA_CALENDAR.name}" to WidgetGridPlacement(
+                widgetKey = "builtin_${BuiltInWidgetType.AGENDA_CALENDAR.name}",
+                col = 0, row = 8, colSpan = 4, rowSpan = 2
+            ),
+            "builtin_${BuiltInWidgetType.PINNED_NOTE.name}" to WidgetGridPlacement(
+                widgetKey = "builtin_${BuiltInWidgetType.PINNED_NOTE.name}",
+                col = 0, row = 10, colSpan = 2, rowSpan = 2
+            ),
+            "builtin_${BuiltInWidgetType.DAY_PROGRESS.name}" to WidgetGridPlacement(
+                widgetKey = "builtin_${BuiltInWidgetType.DAY_PROGRESS.name}",
+                col = 2, row = 10, colSpan = 2, rowSpan = 2
+            ),
+            "builtin_${BuiltInWidgetType.QUICK_TOGGLES.name}" to WidgetGridPlacement(
+                widgetKey = "builtin_${BuiltInWidgetType.QUICK_TOGGLES.name}",
+                col = 0, row = 12, colSpan = 4, rowSpan = 1
             )
         )
 
         fun defaultTasks(): List<TaskItem> = listOf(
-            TaskItem(id = "t1", title = "Morning run in the park", isCompleted = true),
-            TaskItem(id = "t2", title = "Customize monochrome launcher theme", isCompleted = false),
-            TaskItem(id = "t3", title = "Pick up espresso beans", isCompleted = false)
+            TaskItem(
+                id = "t1",
+                title = "Morning run in the park",
+                isCompleted = true,
+                priority = TaskPriority.MEDIUM,
+                scheduleTag = TaskScheduleTag.DAILY
+            ),
+            TaskItem(
+                id = "t2",
+                title = "Customize monochrome launcher theme",
+                isCompleted = false,
+                priority = TaskPriority.HIGH,
+                scheduleTag = TaskScheduleTag.TODAY
+            ),
+            TaskItem(
+                id = "t3",
+                title = "Pick up espresso beans",
+                isCompleted = false,
+                priority = TaskPriority.NORMAL,
+                scheduleTag = TaskScheduleTag.TODAY
+            )
         )
 
         fun defaultNotes(): List<NoteItem> = listOf(
             NoteItem(
                 id = "n1",
                 title = "Ideas",
-                body = "Swipe right for your widget grid, left for tasks & notes, down to search apps."
+                body = "Swipe right for your widget grid, left for tasks & notes, down to search apps.",
+                isPinned = true,
+                tag = NoteCategoryTag.IDEA
             )
         )
     }
